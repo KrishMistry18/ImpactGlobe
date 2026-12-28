@@ -14,6 +14,9 @@ export function EventModal() {
   if (!selectedEvent) return null;
 
   const handleClose = () => setSelectedEvent(null);
+  const isSeed = selectedEvent.createdBy === "seed-fallback";
+  const hasSource = Boolean(selectedEvent.sourceUrl);
+  const isUnverifiedAi = !hasSource && !isSeed && selectedEvent.createdBy !== "manual";
 
   return (
     <>
@@ -29,7 +32,7 @@ export function EventModal() {
           {/* Header */}
           <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-border-subtle bg-bg-surface/95 p-6 backdrop-blur-sm">
             <div className="flex-1">
-              <div className="mb-3 flex items-center gap-3">
+              <div className="mb-3 flex flex-wrap items-center gap-3">
                 <ImpactBadge level={selectedEvent.impactLevel} size="md" />
                 <CategoryBadge category={selectedEvent.category} size="md" />
                 {selectedEvent.isMarketMoving && (
@@ -37,6 +40,19 @@ export function EventModal() {
                     Market Moving
                   </span>
                 )}
+                {isSeed ? (
+                  <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-3 py-1 text-xs font-medium text-amber-300">
+                    Static Seed / Demo
+                  </span>
+                ) : isUnverifiedAi ? (
+                  <span className="rounded-full border border-sky-400/30 bg-sky-400/10 px-3 py-1 text-xs font-medium text-sky-300">
+                    AI-Generated · No Source Link
+                  </span>
+                ) : hasSource ? (
+                  <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-3 py-1 text-xs font-medium text-emerald-300">
+                    Source-Linked
+                  </span>
+                ) : null}
               </div>
               <h2 className="font-display text-2xl font-bold leading-tight text-text-primary">
                 {selectedEvent.headline}
@@ -99,7 +115,9 @@ export function EventModal() {
             {selectedEvent.forexImpacts.length > 0 && (
               <section className="mb-6">
                 <h3 className="mb-3 font-display text-sm font-semibold uppercase tracking-wide text-text-muted">
-                  Forex Impact Analysis
+                  {hasSource && !isSeed
+                    ? "Forex Impact Analysis (Indicative)"
+                    : "Estimated Forex Impact (Unverified)"}
                 </h3>
                 <div className="space-y-3">
                   {selectedEvent.forexImpacts.map((impact, idx) => (

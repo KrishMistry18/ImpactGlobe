@@ -29,6 +29,7 @@ const MapView2D = dynamic(() => import("@/components/map/MapView2D"), {
 
 export default function Home() {
   const [viewMode, setViewMode] = useState<ViewMode>("globe");
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
   const globeRef = useRef<GlobeRef>(null);
 
   const events = useGlobeStore((s) => s.events);
@@ -69,9 +70,24 @@ export default function Home() {
     [setHoveredEnvPoint],
   );
 
+  const handleWebGLUnavailable = useCallback(() => {
+    setWebglUnavailable(true);
+    setViewMode("map");
+  }, []);
+
   return (
     <AppShell>
-      <ViewToggle value={viewMode} onChange={setViewMode} />
+      <ViewToggle
+        value={viewMode}
+        onChange={setViewMode}
+        globeDisabled={webglUnavailable}
+      />
+
+      {webglUnavailable && (
+        <div className="glass absolute left-4 top-16 z-40 rounded-lg border border-border-default px-3 py-1.5 text-[11px] text-text-muted shadow-lg">
+          3D Globe unavailable (WebGL disabled) — showing 2D Map
+        </div>
+      )}
 
       {viewMode === "globe" ? (
         <GlobeWrapper
@@ -80,6 +96,7 @@ export default function Home() {
           onEventClick={handleEventClick}
           onEventHover={handleEventHover}
           onEnvHover={handleEnvHover}
+          onWebGLUnavailable={handleWebGLUnavailable}
           activeEnvLayer={activeEnvLayer}
           envLayerData={envLayerData}
         />

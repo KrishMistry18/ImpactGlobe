@@ -19,6 +19,7 @@ interface GlobeWrapperProps {
     point: import("@/store/useGlobeStore").HoveredEnvPoint | null,
     pos?: { x: number; y: number },
   ) => void;
+  onWebGLUnavailable?: (reason: string) => void;
   activeEnvLayer: EnvLayerType;
   envLayerData: EnvLayerData | null;
 }
@@ -70,6 +71,7 @@ const GlobeWrapper = forwardRef<GlobeRef, GlobeWrapperProps>(
       onEventClick,
       onEventHover,
       onEnvHover,
+      onWebGLUnavailable,
       activeEnvLayer,
       envLayerData,
     },
@@ -88,6 +90,7 @@ const GlobeWrapper = forwardRef<GlobeRef, GlobeWrapperProps>(
           onEventClick={onEventClick}
           onEventHover={onEventHover}
           onEnvHover={onEnvHover}
+          onWebGLUnavailable={onWebGLUnavailable}
           hoveredEventScreenPos={hoveredEventScreenPos}
           activeEnvLayer={activeEnvLayer}
           envLayerData={envLayerData}

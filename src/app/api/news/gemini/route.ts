@@ -187,7 +187,7 @@ Return ONLY a raw JSON array of up to 20 objects. No markdown fences, no explana
   if (!responseText) {
     failureStreak++
     console.warn(`[News] All AI providers failed (streak: ${failureStreak}). Inserting seed events.`)
-    const existing = await adminDb.collection('events').where('created_by', '==', 'ai-auto').get()
+    const existing = await adminDb.collection('events').where('created_by', 'in', ['ai-auto', 'seed-fallback']).get()
     const batch = adminDb.batch()
     existing.docs.forEach(doc => batch.delete(doc.ref))
     
@@ -199,7 +199,7 @@ Return ONLY a raw JSON array of up to 20 objects. No markdown fences, no explana
       is_market_moving: e.impactLevel === 'Critical' || e.impactLevel === 'High',
       published_at: publishedAtIso(undefined, e.headline, nowMs),
       expires_at:   new Date(nowMs + 48 * 3_600_000).toISOString(),
-      source_url: null, created_by: 'ai-auto' as const,
+      source_url: null, created_by: 'seed-fallback' as const,
     }))
     
     seedRows.forEach(row => {
@@ -241,7 +241,7 @@ Return ONLY a raw JSON array of up to 20 objects. No markdown fences, no explana
     return NextResponse.json({ error: 'No valid events parsed', raw: responseText.slice(0, 200) }, { status: 500 })
   }
 
-  const existing = await adminDb.collection('events').where('created_by', '==', 'ai-auto').get()
+  const existing = await adminDb.collection('events').where('created_by', 'in', ['ai-auto', 'seed-fallback']).get()
   const batch = adminDb.batch()
   existing.docs.forEach(doc => batch.delete(doc.ref))
 

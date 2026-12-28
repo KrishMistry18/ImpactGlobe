@@ -45,6 +45,7 @@ interface GlobeRendererProps {
     point: HoveredEnvPoint | null,
     screenPos?: { x: number; y: number },
   ) => void;
+  onWebGLUnavailable?: (reason: string) => void;
   hoveredEventScreenPos: React.MutableRefObject<Map<string, ScreenPosition>>;
   activeEnvLayer: import("@/store/types").EnvLayerType;
   envLayerData: import("@/store/types").EnvLayerData | null;
@@ -100,6 +101,7 @@ const GlobeRenderer = forwardRef<GlobeRef, GlobeRendererProps>(
       onEventClick,
       onEventHover,
       onEnvHover,
+      onWebGLUnavailable,
       hoveredEventScreenPos,
       activeEnvLayer,
       envLayerData,
@@ -154,6 +156,8 @@ const GlobeRenderer = forwardRef<GlobeRef, GlobeRendererProps>(
     onEventHoverRef.current = onEventHover;
     const onEnvHoverRef = useRef(onEnvHover);
     onEnvHoverRef.current = onEnvHover;
+    const onWebGLUnavailableRef = useRef(onWebGLUnavailable);
+    onWebGLUnavailableRef.current = onWebGLUnavailable;
 
     // Refs for active env layer + data (avoids stale closures in animation loop)
     const activeEnvLayerRef = useRef(activeEnvLayer);
@@ -644,15 +648,33 @@ const GlobeRenderer = forwardRef<GlobeRef, GlobeRendererProps>(
       cameraRef.current = camera;
 
       // ── Renderer ──
-      const renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: true,
-        powerPreference: "high-performance",
-      });
+      let renderer: THREE.WebGLRenderer;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: true,
+          alpha: true,
+          powerPreference: "high-performance",
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Error creating WebGL context.";
+        console.warn("[GlobeRenderer] WebGL unavailable, falling back to 2D map:", message);
+        onWebGLUnavailableRef.current?.(message);
+        return;
+      }
       renderer.setSize(container.clientWidth, container.clientHeight);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       container.appendChild(renderer.domElement);
       rendererRef.current = renderer;
+
+      const handleContextLost = (event: Event) => {
+        event.preventDefault();
+        console.warn("[GlobeRenderer] WebGL context lost, falling back to 2D map.");
+        onWebGLUnavailableRef.current?.("WebGL context lost.");
+      };
+      renderer.domElement.addEventListener("webglcontextlost", handleContextLost);
 
       // ── OrbitControls ──
       const controls = new OrbitControls(camera, renderer.domElement);
@@ -795,6 +817,7 @@ const GlobeRenderer = forwardRef<GlobeRef, GlobeRendererProps>(
       return () => {
         cancelAnimationFrame(frameIdRef.current);
         resizeObserver.disconnect();
+        renderer.domElement.removeEventListener("webglcontextlost", handleContextLost);
         container.removeEventListener("mousemove", handleMouseMove);
         container.removeEventListener("click", handleClick);
 

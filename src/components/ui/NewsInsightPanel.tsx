@@ -86,10 +86,28 @@ function EventRow({
             {event.summary.length > 200 ? "…" : ""}
           </p>
 
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+            {event.createdBy === "seed-fallback" ? (
+              <span className="rounded border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-300">
+                Static Seed / Demo
+              </span>
+            ) : !event.sourceUrl && event.createdBy !== "manual" ? (
+              <span className="rounded border border-sky-400/30 bg-sky-400/10 px-1.5 py-0.5 text-[9px] font-medium text-sky-300">
+                AI-Generated · No Source Link
+              </span>
+            ) : event.sourceUrl ? (
+              <span className="rounded border border-emerald-400/30 bg-emerald-400/10 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
+                Source-Linked
+              </span>
+            ) : null}
+          </div>
+
           {event.forexImpacts.length > 0 ? (
             <div className="mb-2 space-y-1.5">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-                Forex Impact
+                {event.sourceUrl && event.createdBy !== "seed-fallback"
+                  ? "Forex Impact (Indicative)"
+                  : "Estimated Forex Impact (Unverified)"}
               </p>
               {event.forexImpacts.map((impact, i) => (
                 <div
@@ -235,7 +253,7 @@ export function NewsInsightPanel() {
       subtitle={
         query
           ? `${total} result${total === 1 ? "" : "s"} for “${filters.searchQuery.trim()}”`
-          : "Top 5 per tier · click to expand forex insight"
+          : "AI & source-linked · unverified FX notes"
       }
       actions={
         <span className="rounded-full bg-bg-elevated px-2 py-0.5 text-[10px] font-medium text-text-muted">

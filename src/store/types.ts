@@ -45,7 +45,7 @@ export interface GlobeEvent {
   publishedAt: string;
   expiresAt: string;
   sourceUrl?: string;
-  createdBy: "ai-auto" | "ai-confirmed" | "manual";
+  createdBy: "ai-auto" | "ai-confirmed" | "manual" | "seed-fallback";
 }
 
 export interface ForexPair {
