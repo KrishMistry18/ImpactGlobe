@@ -21,7 +21,7 @@
 - **Source-Grounded News Ingestion** — parses 23 default public RSS feeds with SSRF filtering, preserves original publisher names, URLs, and publication timestamps, deduplicates by canonical URL / GUID / headline Jaccard similarity, and uses idempotent SHA-256 Firestore document IDs
 - **Grounded AI Enrichment (Optional)** — when `GEMINI_API_KEY` is configured, Google Gemini analyzes only indexed RSS headlines and outputs factual summaries plus **qualitative, unverified** FX direction notes (no fabricated percentages). Falls back deterministically to raw RSS items if AI is unavailable
 - **Isolated Demo Mode** — illustrative static scenarios live behind an explicit **Demo** toggle in the header and are never written into the live Firestore `events` collection or labeled as `LIVE`
-- **FX Markets Panel with Explicit Freshness** — 5 major pairs (`EUR/USD`, `GBP/USD`, `USD/JPY`, `AUD/USD`, `USD/CAD`) from Twelve Data with custom SVG sparklines and explicit `LIVE` / `DELAYED` / `STALE CACHE` / `EXPIRED CACHE` / `RATE LIMITED` / `UNAVAILABLE` states
+- **FX Markets Panel with Observation-Based Freshness** — 5 major pairs (`EUR/USD`, `GBP/USD`, `USD/JPY`, `AUD/USD`, `USD/CAD`) from Twelve Data with custom SVG sparklines, separating **quote observation time** (`providerTimestamp`) from **cache retrieval time** (`lastUpdated`). Freshness badges (`LIVE`, `DELAYED`, `STALE CACHE`, `EXPIRED CACHE`, `RATE LIMITED`, `UNAVAILABLE`) reflect quote observation age so recently fetched end-of-day quotes are never labeled `LIVE`
 - **7 Environmental Overlays** — Wind speed, 2m Air Temperature, Air Quality (CAMS), Sea Surface Temperature (Open-Meteo), Earthquakes (USGS M2.5+ GeoJSON), Wildfires & Severe Storms (NASA EONET v3)
 - **24-Hour Event Replay** — chronological playback scrubber for live news events and earthquakes
 - **Real-Time Synchronization** — Firebase Firestore `onSnapshot` listeners push updates to clients while excluding any legacy demo/seed entries
@@ -101,7 +101,8 @@ The daily cron directly invokes internal modules (`runGroundedRssIngest`, `refre
 - **SSRF Protection**: RSS fetching allows only public `http:`/`https:` URLs, blocks loopback/private/link-local/cloud-metadata hosts (including redirects), enforces timeouts (8s), and caps feed body size (5 MB).
 - **Serverless Concurrency & Quota Protection (`src/lib/security/locks.ts`)**: Atomic Firestore transactions provide distributed single-flight leases (`system_locks`) and durable fixed-window rate limiting (`rate_limits`). `/api/forex/sparkline/[pair]` serves cached Firestore data only.
 - **Input & Provenance Validation**: Event write APIs (`POST`/`PATCH`) validate types, bounds, enums, and URL protocols. LLM outputs must reference a valid `sourceIndex`, retain the original feed URL/publisher/`pubDate`, and have fabricated percentage moves stripped.
-- **Firestore Security Rules (`firestore.rules`)**: Client reads are restricted to public display collections (`events`, `forex_cache`, public `env_data_cache` docs); **all client writes are denied** (server routes write via Admin SDK). Deploy `firestore.rules` manually in Firebase Console.
+- **Event Mutation Authorization (`src/lib/security/eventAuth.ts`)**: `POST /api/events` and `PATCH`/`DELETE /api/events/[id]` require verified administrator authorization via `x-admin-secret`, Firebase custom claim (`admin: true` / `role: "admin"`), or `email_verified: true` in `ADMIN_EMAILS`. Returns `401` on missing/invalid credentials and `403` on authenticated non-admin accounts, writes audit entries to `event_audit_log`, keeps RSS provenance/timestamps immutable on `PATCH`, and rejects fabricated `movePercent` values in nested `forexImpacts`.
+- **Firestore Security Rules (`firestore.rules`)**: Deployed to Firebase project `impactglobe`. Client reads are restricted to public display collections (`events`, `forex_cache`, public `env_data_cache` docs); **all client writes and internal collections (`system_locks`, `rate_limits`, `rss_sources`, `event_dedup_log`, `event_audit_log`, `aqi_history`) are denied**.
 
 ---
 
@@ -141,8 +142,10 @@ npm run build     # Next.js production build (strict TypeScript enforced)
 - **Open-Meteo Grid Resolution**: Global heatmap passes use a 15° sampling grid (~312 points in 4 batches) so refreshes finish within Vercel Hobby's 60-second `maxDuration` cap.
 - **Temperature Layer Naming**: Internal key `temperature_anomaly` stores and displays **actual 2m air temperature (°C)**, not deviation from a historical baseline.
 - **Qualitative FX Notes Only**: AI-generated forex commentary is directional and unverified — no historical backtesting, observed move percentages, or predictive accuracy claims are made.
-- **Firestore Rules Deployment**: `firestore.rules` is included in the repository for manual review and deployment via Firebase Console / Firebase CLI.
-- **Unused Dependencies**: `recharts`, `react-leaflet`, `@anthropic-ai/sdk`, and `web-push` remain in `package.json` pending optional cleanup.
+- **Source-Linked ≠ Fact-Checked**: RSS articles link to original publishers (`Source-Linked RSS (Not Fact-Checked)`) and are not independently fact-checked. AI summaries and qualitative FX interpretations are labeled unverified. Stored `confidenceScore` values are heuristic metadata flags, not calibrated probabilities.
+- **Twelve Data Free-Tier Quote Timestamps**: Free-tier quotes may reflect delayed or end-of-day observations (e.g. `20:00 UTC` previous day); the panel reports both observation and fetch timestamps and honestly marks them `DELAYED` or `STALE CACHE` rather than `LIVE`.
+- **Manual Submissions Isolated**: Admin-created manual entries (`POST /api/events`) are stamped `provenance: "manual"` / `verification_status: "unverified-manual"` and excluded from the default `GET /api/events` source-backed feed unless `?include_manual=1`.
+- **Unused Packages**: `recharts`, `react-leaflet`, `@anthropic-ai/sdk`, and `web-push` remain in `package.json` pending optional cleanup.
 
 ---
 

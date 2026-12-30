@@ -89,10 +89,41 @@ Post-remediation verification results are recorded in the final deployment respo
 
 ---
 
-## 4. Remaining Limitations & Manual Steps
+## 5. Final Production-Readiness Remediation Addendum (Dec 30, 2026)
 
-1. **Deploy `firestore.rules` manually** in Firebase Console (Rules tab) or via `firebase deploy --only firestore:rules` — this audit did not mutate remote Firebase rules.
-2. **Verify Vercel Environment Variables**: Confirm `CRON_SECRET`, `ADMIN_SECRET`, `GEMINI_API_KEY`, and `TWELVE_DATA_API_KEY` are set in Vercel Production settings (and valid/unexpired).
-3. **Hobby Tier Refresh Cadence**: Vercel Cron executes once daily (`0 0 * * *`). Higher-frequency scheduled refreshes require upgrading Vercel or adding an external free scheduler (not added here to avoid unverified external dependencies).
-4. **Approximate Geocoding**: RSS items are geocoded to country-level coordinates (`coordPrecision: "country"`). Exact event locations are only guaranteed for USGS and NASA EONET overlays.
-5. **Unused Packages**: `recharts`, `react-leaflet`, `@anthropic-ai/sdk`, and `web-push` remain in `package.json` for optional future cleanup.
+Following independent review of commit `ceda4b0`, the following final hardening was completed, tested, and deployed:
+
+1. **Centralized Administrator Authorization for Event Mutations (`src/lib/security/eventAuth.ts`, `src/lib/security/eventValidation.ts`)**:
+   - `POST /api/events` and `PATCH`/`DELETE /api/events/[id]` now enforce verified admin authorization (`x-admin-secret`, Firebase custom claim `admin: true` / `role: "admin"`, or `email_verified: true` in `ADMIN_EMAILS`).
+   - Returns `401` on missing/invalid credentials and `403` on authenticated non-admin Firebase accounts.
+   - Records actor identity (`actor_uid`, `actor_email`, `actor_role`, `audit_at`) and writes immutable entries to `event_audit_log`.
+   - `PATCH` never modifies `published_at`, `ingested_at`, `source_url`, `publisher`, `provenance`, or `created_by`.
+   - Strict nested validation on `forexImpacts[]` rejects `movePercent`, invalid pair formats, invalid directions/magnitudes, and oversized strings.
+   - Manual submissions (`provenance: "manual"`, `verification_status: "unverified-manual"`) are separated from the default `GET /api/events` source-backed feed (`?include_manual=1` opts in).
+2. **Firestore Security Rules Deployed & Live-Verified (`firestore.rules`, `firebase.json`)**:
+   - Added deny-all rule for `event_audit_log`.
+   - Deployed via `firebase deploy --only firestore:rules --project impactglobe` (`DEPLOY_EXIT=0`).
+   - Verified unauthenticated Firestore REST access (`11/11` passed):
+     - `200`: `GET events`, `GET forex_cache`, `GET env_data_cache/earthquakes`
+     - `403`: `GET system_locks/probe`, `GET rate_limits/probe`, `GET event_audit_log/probe`, `GET env_data_cache/rss_ingest_status`
+     - `403`: `PATCH events/unauthorized_probe`, `PATCH forex_cache/unauthorized_probe`, `PATCH env_data_cache/unauthorized_probe`, `PATCH event_audit_log/unauthorized_probe`
+3. **Forex Observation vs. Retrieval Timestamp Separation**:
+   - `GET /api/forex/pairs` now derives freshness from `providerTimestamp` (when Twelve Data observed the quote), NOT `lastUpdated` (when the server fetched it).
+   - Verified live queue progression: `USD/CAD` (`13:15Z`), `EUR/USD` (`13:22Z`), and `GBP/USD` (`13:30Z`) auto-refreshed from Twelve Data (`providerTimestamp: 2026-12-29T20:00:00.000Z`, honestly marked `stale`, **never `live`**).
+   - Confirmed 5-min free-tier cooldown skipped redundant refreshes cleanly.
+   - `ForexPanel.tsx` displays both `Observed:` and `Fetched:` timestamps.
+4. **Accurate Source-Linked Terminology**:
+   - Replaced `"verified"` UI labels with `"source-linked"` / `"Source-Linked RSS (Not Fact-Checked)"`, `"Source-Linked + AI Summary (Unverified)"`, and `"Manual Submission (Unverified)"`.
+   - Heuristic `confidenceScore` is never presented as a calibrated probability.
+5. **Automated Test Suite (`tests/integrity.test.mjs`, `tests/event-auth.test.mjs`)**:
+   - **25/25 tests passing** (0 failures), `npm run typecheck` exit `0`, `npm run lint` exit `0` (0 warnings), `npm run build` exit `0` (strict TS).
+
+## 6. Remaining Limitations & Required Manual Actions
+
+1. **Configure `ADMIN_EMAILS` / Firebase Custom Claims (Optional for UI admins):** Set `ADMIN_EMAILS` in Vercel Production env vars (comma-separated verified emails) or assign `{ admin: true }` custom claims to Firebase users who need `POST`/`PATCH`/`DELETE` access on `/api/events`.
+2. **Verify Vercel Production Env Vars:** Ensure `CRON_SECRET`, `ADMIN_SECRET`, `GEMINI_API_KEY`, and `TWELVE_DATA_API_KEY` remain valid in Vercel Production settings.
+3. **Hobby Tier Cron Frequency:** Vercel Cron runs once daily (`0 0 * * *`). Higher-frequency guaranteed scheduling is not available on Vercel Hobby.
+4. **Twelve Data Free-Tier Observations:** Quotes reflect delayed/EOD provider timestamps rather than live tick data; freshness badges reflect observation time honestly.
+5. **Approximate RSS Geocoding:** RSS articles use country-level coordinates (`coordPrecision: "country"`). Exact hazard coordinates come from USGS/NASA EONET layers.
+6. **Unused Dependencies:** `recharts`, `react-leaflet`, `@anthropic-ai/sdk`, and `web-push` remain in `package.json` pending optional cleanup.
+

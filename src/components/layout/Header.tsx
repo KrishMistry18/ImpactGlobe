@@ -49,7 +49,7 @@ export function Header() {
         ) : (
           <span
             className="hidden items-center gap-1.5 rounded-full bg-bg-elevated px-2.5 py-1 text-text-muted sm:flex"
-            title="No verified live source-backed events currently loaded"
+            title="No source-linked live events currently loaded"
           >
             <span className="h-2 w-2 rounded-full bg-text-muted/50" />
             <span className="text-[10px] font-semibold uppercase tracking-widest">No Live Feed</span>
@@ -90,7 +90,7 @@ export function Header() {
           <span className="h-1.5 w-1.5 rounded-full bg-accent" />
           <span className="font-mono text-xs font-medium text-text-secondary">
             {demoMode ? "Demo" : sourceBackedCount}{" "}
-            <span className="text-text-muted">{demoMode ? "mode" : "verified"}</span>
+            <span className="text-text-muted">{demoMode ? "mode" : "source-linked"}</span>
           </span>
         </div>
       </div>

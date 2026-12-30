@@ -89,6 +89,7 @@ export interface ForexPair {
   providerTimestamp?: string;
   freshness?: ForexStatus;
   cacheAgeMinutes?: number | null;
+  quoteAgeMinutes?: number | null;
 }
 
 export interface ForexApiResponse {
@@ -96,7 +97,9 @@ export interface ForexApiResponse {
   status: ForexStatus;
   provider: string;
   lastUpdated: string | null;
+  quoteObservedAt?: string | null;
   cacheAgeMinutes: number | null;
+  quoteAgeMinutes?: number | null;
   isStale: boolean;
   refreshing: boolean;
   rateLimited: boolean;

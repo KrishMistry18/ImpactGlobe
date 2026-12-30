@@ -11,10 +11,12 @@ const STALE_REFRESH_THRESHOLD_MIN = 60
 
 /**
  * GET /api/forex/pairs
- * Returns cached forex pairs with explicit freshness metadata.
- * When data is stale (>60m) and TWELVE_DATA_API_KEY is configured, schedules
- * a single-pair, Firestore-leased, cooldown-protected refresh via `after()`
- * so free-tier quota (8 req/min, 800 credits/day) cannot be exhausted.
+ * Returns cached forex pairs with explicit separation between:
+ *   - `providerTimestamp` / `quoteAgeMinutes`: when the provider actually observed the quote
+ *   - `lastUpdated` / `cacheAgeMinutes`: when our server fetched and cached the quote
+ *
+ * Freshness status is derived from the QUOTE OBSERVATION timestamp whenever available,
+ * so recently fetched daily/historical quotes are NEVER labeled `live`.
  */
 export async function GET(request: Request) {
   try {
@@ -39,22 +41,35 @@ export async function GET(request: Request) {
 
     const nowMs = Date.now()
     const pairs: ForexPair[] = rawPairs.map((p) => {
-      const fresh = classifyDataFreshness(p.lastUpdated, undefined, nowMs)
+      const cacheFresh = classifyDataFreshness(p.lastUpdated, undefined, nowMs)
+      // Derive freshness from actual provider quote observation timestamp when available.
+      const observationIso = p.providerTimestamp || p.lastUpdated
+      const quoteFresh = classifyDataFreshness(observationIso, undefined, nowMs)
+
       return {
         ...p,
         provider: p.provider || 'Twelve Data',
-        freshness: fresh.status,
-        cacheAgeMinutes: fresh.ageMinutes,
+        freshness: quoteFresh.status,
+        cacheAgeMinutes: cacheFresh.ageMinutes,
+        quoteAgeMinutes: p.providerTimestamp ? quoteFresh.ageMinutes : null,
       }
     })
 
-    // Determine overall panel freshness using the oldest pair timestamp
-    const validTimes = pairs
+    // Cache fetch age (determines whether we should schedule a background refresh)
+    const fetchTimes = pairs
       .map((p) => Date.parse(p.lastUpdated))
       .filter((t) => Number.isFinite(t))
-    const oldestIso = validTimes.length > 0 ? new Date(Math.min(...validTimes)).toISOString() : null
-    const newestIso = validTimes.length > 0 ? new Date(Math.max(...validTimes)).toISOString() : null
-    const overallFreshness = classifyDataFreshness(oldestIso, undefined, nowMs)
+    const oldestFetchIso = fetchTimes.length > 0 ? new Date(Math.min(...fetchTimes)).toISOString() : null
+    const newestFetchIso = fetchTimes.length > 0 ? new Date(Math.max(...fetchTimes)).toISOString() : null
+    const cacheFetchFreshness = classifyDataFreshness(oldestFetchIso, undefined, nowMs)
+
+    // Quote observation age (determines truthfulness of LIVE / DELAYED / STALE / EXPIRED badge)
+    const observedTimes = pairs
+      .map((p) => Date.parse(p.providerTimestamp || p.lastUpdated))
+      .filter((t) => Number.isFinite(t))
+    const oldestObservedIso = observedTimes.length > 0 ? new Date(Math.min(...observedTimes)).toISOString() : null
+    const newestObservedIso = observedTimes.length > 0 ? new Date(Math.max(...observedTimes)).toISOString() : null
+    const overallQuoteFreshness = classifyDataFreshness(oldestObservedIso, undefined, nowMs)
 
     const isRateLimitedNow = Boolean(
       meta.rateLimitedUntil && Date.parse(meta.rateLimitedUntil) > nowMs,
@@ -62,8 +77,8 @@ export async function GET(request: Request) {
 
     const needsRefresh =
       pairs.length === 0 ||
-      overallFreshness.ageMinutes === null ||
-      overallFreshness.ageMinutes >= STALE_REFRESH_THRESHOLD_MIN
+      cacheFetchFreshness.ageMinutes === null ||
+      cacheFetchFreshness.ageMinutes >= STALE_REFRESH_THRESHOLD_MIN
 
     let refreshing = false
     if (needsRefresh && !isRateLimitedNow && process.env.TWELVE_DATA_API_KEY) {
@@ -87,7 +102,7 @@ export async function GET(request: Request) {
     } else if (isRateLimitedNow) {
       status = 'rate_limited'
     } else {
-      status = overallFreshness.status
+      status = overallQuoteFreshness.status
     }
 
     const isStale = status === 'stale' || status === 'expired' || status === 'rate_limited'
@@ -97,17 +112,21 @@ export async function GET(request: Request) {
         : status === 'rate_limited'
           ? 'Twelve Data free-tier rate limit active — showing last known cached quotes.'
           : status === 'expired'
-            ? 'Cached quotes are more than 24 hours old and are NOT live prices.'
+            ? 'One or more cached quotes are >24h old (NOT live prices).'
             : status === 'stale'
-              ? 'Cached quotes are stale (>2h old).'
-              : undefined
+              ? 'Provider quote observations are delayed/stale (not live ticks). Note: free-tier Twelve Data quotes may reflect end-of-day bars.'
+              : status === 'delayed'
+                ? 'Delayed provider quote observations (not real-time tick data).'
+                : undefined
 
     const payload: ForexApiResponse = {
       pairs,
       status,
       provider: 'Twelve Data',
-      lastUpdated: newestIso,
-      cacheAgeMinutes: overallFreshness.ageMinutes,
+      lastUpdated: newestFetchIso,
+      quoteObservedAt: newestObservedIso,
+      cacheAgeMinutes: cacheFetchFreshness.ageMinutes,
+      quoteAgeMinutes: overallQuoteFreshness.ageMinutes,
       isStale,
       refreshing,
       rateLimited: isRateLimitedNow,
@@ -127,7 +146,9 @@ export async function GET(request: Request) {
         status: 'unavailable',
         provider: 'Twelve Data',
         lastUpdated: null,
+        quoteObservedAt: null,
         cacheAgeMinutes: null,
+        quoteAgeMinutes: null,
         isStale: true,
         refreshing: false,
         rateLimited: false,

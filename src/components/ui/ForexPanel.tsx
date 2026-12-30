@@ -42,7 +42,7 @@ function safeFormatAge(iso: string | null | undefined): string {
 
 export function ForexPanel() {
   const events = useGlobeStore((s) => s.events);
-  const { pairs, status, provider, lastUpdated, isStale, refreshing: bgRefreshing, warning, isLoading, refresh } = useForex();
+  const { pairs, status, provider, lastUpdated, quoteObservedAt, isStale, refreshing: bgRefreshing, warning, isLoading, refresh } = useForex();
   const [refreshing, setRefreshing] = useState(false);
 
   const badge =
@@ -115,9 +115,18 @@ export function ForexPanel() {
         />
       ) : (
         <div className="divide-y divide-border-subtle/50">
-          {lastUpdated && (
-            <div className="bg-bg-card/40 px-4 py-1.5 text-[10px] text-text-muted">
-              Latest cache entry: {safeFormatAge(lastUpdated)} ({new Date(lastUpdated).toISOString().slice(0, 16).replace("T", " ")} UTC)
+          {(lastUpdated || quoteObservedAt) && (
+            <div className="space-y-0.5 bg-bg-card/40 px-4 py-1.5 text-[10px] text-text-muted">
+              {quoteObservedAt && (
+                <div>
+                  Quote observed: {safeFormatAge(quoteObservedAt)} ({new Date(quoteObservedAt).toISOString().slice(0, 16).replace("T", " ")} UTC)
+                </div>
+              )}
+              {lastUpdated && (
+                <div>
+                  Cache fetched: {safeFormatAge(lastUpdated)} ({new Date(lastUpdated).toISOString().slice(0, 16).replace("T", " ")} UTC)
+                </div>
+              )}
             </div>
           )}
           {top.map((p) => {
@@ -170,7 +179,15 @@ export function ForexPanel() {
                   </div>
                 )}
                 <div className="mt-2 flex items-center justify-between text-[10px] text-text-muted">
-                  <span>Cached {safeFormatAge(p.lastUpdated)}</span>
+                  <div className="space-y-0.5">
+                    <div>
+                      Observed:{" "}
+                      {p.providerTimestamp
+                        ? safeFormatAge(p.providerTimestamp)
+                        : "unknown"}
+                    </div>
+                    <div>Fetched: {safeFormatAge(p.lastUpdated)}</div>
+                  </div>
                   <span className={`rounded border px-1.5 py-0.5 text-[8px] font-bold ${pairBadge.className}`}>
                     {pairBadge.label}
                   </span>

@@ -16,7 +16,9 @@ export interface ForexMeta {
   status: ForexStatus;
   provider: string;
   lastUpdated: string | null;
+  quoteObservedAt?: string | null;
   cacheAgeMinutes: number | null;
+  quoteAgeMinutes?: number | null;
   isStale: boolean;
   refreshing: boolean;
   rateLimited: boolean;

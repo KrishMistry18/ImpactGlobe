@@ -39,6 +39,9 @@ service cloud.firestore {
     match /event_dedup_log/{docId} {
       allow read, write: if false;
     }
+    match /event_audit_log/{docId} {
+      allow read, write: if false;
+    }
     match /aqi_history/{docId} {
       allow read, write: if false;
     }

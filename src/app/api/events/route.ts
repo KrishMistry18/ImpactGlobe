@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { adminDb, adminAuth } from '@/lib/firebase/admin'
+import { adminDb } from '@/lib/firebase/admin'
 import { isAllowedSourceUrl } from '@/lib/security/auth'
-import { VALID_CATEGORIES, VALID_IMPACT_LEVELS } from '@/lib/news/provenance'
+import { authorizeEventAdmin } from '@/lib/security/eventAuth'
+import {
+  ALLOWED_CATEGORIES,
+  ALLOWED_IMPACT_LEVELS,
+  validateCreateEventBody,
+} from '@/lib/security/eventValidation'
 import type { EventCategory, ImpactLevel } from '@/store/types'
 
 export const dynamic = 'force-dynamic'
 
-function normalizeConfidence(raw: unknown): number {
+function normalizeHeuristicScore(raw: unknown): number {
   const n = Number(raw)
   if (!Number.isFinite(n) || n < 0) return 0
   return n <= 1 ? Math.round(n * 100) : Math.min(100, Math.round(n))
@@ -14,9 +19,10 @@ function normalizeConfidence(raw: unknown): number {
 
 /**
  * GET /api/events
- * Fetch active events with optional filters.
- * Note: Synthetic seed/demo rows are excluded from live API responses unless
- * explicitly inspected via `?include_demo=1`.
+ * Fetch active source-backed events with optional filters.
+ * - Synthetic seed/demo rows are excluded unless `?include_demo=1`.
+ * - Unverified manual submissions are excluded from the default source-backed
+ *   feed unless `?include_manual=1`.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -27,6 +33,7 @@ export async function GET(request: NextRequest) {
     const country = searchParams.get('country')
     const includeExpired = searchParams.get('include_expired') === 'true'
     const includeDemo = searchParams.get('include_demo') === '1'
+    const includeManual = searchParams.get('include_manual') === '1'
 
     const hoursMap: Record<string, number> = {
       '1h': 1,
@@ -45,10 +52,10 @@ export async function GET(request: NextRequest) {
       .orderBy('published_at', 'desc')
       .limit(200)
 
-    if (category && VALID_CATEGORIES.has(category as EventCategory)) {
+    if (category && ALLOWED_CATEGORIES.has(category as EventCategory)) {
       eventsRef = eventsRef.where('category', '==', category)
     }
-    if (impactLevel && VALID_IMPACT_LEVELS.has(impactLevel as ImpactLevel)) {
+    if (impactLevel && ALLOWED_IMPACT_LEVELS.has(impactLevel as ImpactLevel)) {
       eventsRef = eventsRef.where('impact_level', '==', impactLevel)
     }
     if (country) {
@@ -58,14 +65,14 @@ export async function GET(request: NextRequest) {
     const snapshot = await eventsRef.get()
     let data = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }) as Record<string, unknown>)
 
-    // Fix: filter out truly expired events (expires_at >= now), previously inverted!
     if (!includeExpired) {
       data = data.filter((row) => !row.expires_at || String(row.expires_at) >= nowIso)
     }
-
-    // Never leak static seed/demo rows as live events.
     if (!includeDemo) {
       data = data.filter((row) => row.created_by !== 'seed-fallback' && row.provenance !== 'demo')
+    }
+    if (!includeManual) {
+      data = data.filter((row) => row.created_by !== 'manual' && row.provenance !== 'manual')
     }
 
     const events = data.map((row) => {
@@ -83,9 +90,11 @@ export async function GET(request: NextRequest) {
               ? 'source-ai'
               : createdBy === 'rss-direct'
                 ? 'source-rss'
-                : sourceUrl
-                  ? 'source-rss'
-                  : 'legacy-ai'
+                : createdBy === 'manual'
+                  ? 'manual'
+                  : sourceUrl
+                    ? 'source-rss'
+                    : 'legacy-ai'
 
       return {
         id: row.id,
@@ -99,7 +108,7 @@ export async function GET(request: NextRequest) {
         summary: String(row.summary || ''),
         sentiment: String(row.sentiment || ''),
         forexImpacts: Array.isArray(row.forex_impacts) ? row.forex_impacts : [],
-        confidenceScore: normalizeConfidence(row.confidence_score),
+        confidenceScore: normalizeHeuristicScore(row.confidence_score),
         isMarketMoving: Boolean(row.is_market_moving),
         publishedAt: String(row.published_at || ''),
         ingestedAt: typeof row.ingested_at === 'string' ? row.ingested_at : undefined,
@@ -122,82 +131,59 @@ export async function GET(request: NextRequest) {
 
 /**
  * POST /api/events
- * Create a manually verified event (Firebase ID token required + strict validation).
+ * Administrator-only endpoint to record a manual submission.
+ * - Returns 401 for missing/invalid credentials, 403 for authenticated non-admin users.
+ * - Stored separately from the source-backed RSS feed (`provenance: 'manual'`).
+ * - Records actor identity and audit timestamps server-side.
  */
 export async function POST(request: NextRequest) {
+  const auth = await authorizeEventAdmin(request)
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status })
+  }
+
+  let rawBody: unknown
   try {
-    const authHeader = request.headers.get('Authorization')
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    rawBody = await request.json()
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+  }
 
-    const token = authHeader.slice(7).trim()
-    try {
-      await adminAuth.verifyIdToken(token)
-    } catch {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+  const parsed = validateCreateEventBody(rawBody)
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: 400 })
+  }
 
-    const body = await request.json()
-    if (!body || typeof body !== 'object') {
-      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
-    }
-
-    const headline = typeof body.headline === 'string' ? body.headline.trim() : ''
-    const country = typeof body.country === 'string' ? body.country.trim() : ''
-    const summary = typeof body.summary === 'string' ? body.summary.trim() : ''
-    const sentiment = typeof body.sentiment === 'string' ? body.sentiment.trim() : ''
-    const lat = Number(body.lat)
-    const lon = Number(body.lon)
-
-    if (!headline || headline.length > 200) {
-      return NextResponse.json({ error: 'Invalid headline' }, { status: 400 })
-    }
-    if (!country || country.length > 100) {
-      return NextResponse.json({ error: 'Invalid country' }, { status: 400 })
-    }
-    if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180) {
-      return NextResponse.json({ error: 'Invalid coordinates' }, { status: 400 })
-    }
-    if (!VALID_IMPACT_LEVELS.has(body.impactLevel)) {
-      return NextResponse.json({ error: 'Invalid impactLevel' }, { status: 400 })
-    }
-    if (!VALID_CATEGORIES.has(body.category)) {
-      return NextResponse.json({ error: 'Invalid category' }, { status: 400 })
-    }
-    if (!summary || summary.length > 1000) {
-      return NextResponse.json({ error: 'Invalid summary' }, { status: 400 })
-    }
-    if (!sentiment || sentiment.length > 300) {
-      return NextResponse.json({ error: 'Invalid sentiment' }, { status: 400 })
-    }
-    if (body.sourceUrl && !isAllowedSourceUrl(body.sourceUrl)) {
-      return NextResponse.json({ error: 'Invalid sourceUrl protocol' }, { status: 400 })
-    }
-
+  try {
     const nowIso = new Date().toISOString()
     const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString()
+    const v = parsed.data
 
     const newEvent = {
-      headline,
-      country,
-      lat,
-      lon,
+      headline: v.headline,
+      country: v.country,
+      lat: v.lat,
+      lon: v.lon,
       coord_precision: 'exact',
-      impact_level: body.impactLevel,
-      category: body.category,
-      summary,
-      sentiment,
-      forex_impacts: Array.isArray(body.forexImpacts) ? body.forexImpacts.slice(0, 5) : [],
-      confidence_score: normalizeConfidence(body.confidenceScore ?? 0),
-      is_market_moving: Boolean(body.isMarketMoving),
+      impact_level: v.impactLevel,
+      category: v.category,
+      summary: v.summary,
+      sentiment: v.sentiment,
+      forex_impacts: v.forexImpacts,
+      confidence_score: 0, // Heuristic field only — never a calibrated probability
+      is_market_moving: v.isMarketMoving,
       published_at: nowIso,
       ingested_at: nowIso,
       expires_at: expiresAt,
-      source_url: body.sourceUrl ? String(body.sourceUrl).trim() : null,
-      publisher: typeof body.publisher === 'string' ? body.publisher.trim().slice(0, 100) : null,
+      source_url: v.sourceUrl,
+      publisher: v.publisher,
       provenance: 'manual',
+      verification_status: 'unverified-manual',
       created_by: 'manual',
+      actor_uid: auth.actor.uid,
+      actor_email: auth.actor.email,
+      actor_role: auth.actor.role,
+      audit_at: nowIso,
     }
 
     const docRef = await adminDb.collection('events').add(newEvent)
