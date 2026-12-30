@@ -280,3 +280,66 @@ export function validatePatchEventBody(raw: unknown): ValidationResult<Record<st
 
   return { ok: true, data: updates }
 }
+
+/**
+ * Public allowlist serializer for event documents.
+ * Guarantees private administrator identity fields (`actor_uid`, `actor_email`,
+ * `actor_role`, `updated_by_uid`, `updated_by_email`, `updated_by_role`, `audit_at`)
+ * are NEVER exposed in public API responses.
+ */
+export function sanitizePublicEvent(
+  id: string,
+  row: Record<string, unknown>,
+): Record<string, unknown> {
+  const sourceUrl =
+    typeof row.source_url === 'string' && isAllowedSourceUrl(row.source_url)
+      ? row.source_url
+      : undefined
+  const createdBy = String(row.created_by || 'manual')
+  const provenance =
+    typeof row.provenance === 'string'
+      ? row.provenance
+      : createdBy === 'seed-fallback'
+        ? 'demo'
+        : createdBy === 'rss-ai'
+          ? 'source-ai'
+          : createdBy === 'rss-direct'
+            ? 'source-rss'
+            : createdBy === 'manual'
+              ? 'manual'
+              : sourceUrl
+                ? 'source-rss'
+                : 'legacy-ai'
+
+  const rawScore = Number(row.confidence_score)
+  const confidenceScore =
+    !Number.isFinite(rawScore) || rawScore < 0
+      ? 0
+      : rawScore <= 1
+        ? Math.round(rawScore * 100)
+        : Math.min(100, Math.round(rawScore))
+
+  return {
+    id,
+    headline: String(row.headline || ''),
+    country: String(row.country || 'Unknown'),
+    lat: Number(row.lat),
+    lon: Number(row.lon),
+    coordPrecision: row.coord_precision || undefined,
+    impactLevel: row.impact_level,
+    category: row.category,
+    summary: String(row.summary || ''),
+    sentiment: String(row.sentiment || ''),
+    forexImpacts: Array.isArray(row.forex_impacts) ? row.forex_impacts : [],
+    confidenceScore,
+    isMarketMoving: Boolean(row.is_market_moving),
+    publishedAt: String(row.published_at || ''),
+    ingestedAt: typeof row.ingested_at === 'string' ? row.ingested_at : undefined,
+    expiresAt: String(row.expires_at || ''),
+    sourceUrl,
+    publisher: typeof row.publisher === 'string' ? row.publisher : undefined,
+    provenance,
+    createdBy,
+    updatedAt: typeof row.updated_at === 'string' ? row.updated_at : undefined,
+  }
+}

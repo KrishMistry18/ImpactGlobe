@@ -1,28 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { adminDb } from '@/lib/firebase/admin'
-import { isAllowedSourceUrl } from '@/lib/security/auth'
 import { authorizeEventAdmin } from '@/lib/security/eventAuth'
 import {
   ALLOWED_CATEGORIES,
   ALLOWED_IMPACT_LEVELS,
+  sanitizePublicEvent,
   validateCreateEventBody,
 } from '@/lib/security/eventValidation'
 import type { EventCategory, ImpactLevel } from '@/store/types'
 
 export const dynamic = 'force-dynamic'
 
-function normalizeHeuristicScore(raw: unknown): number {
-  const n = Number(raw)
-  if (!Number.isFinite(n) || n < 0) return 0
-  return n <= 1 ? Math.round(n * 100) : Math.min(100, Math.round(n))
-}
-
 /**
  * GET /api/events
  * Fetch active source-backed events with optional filters.
  * - Synthetic seed/demo rows are excluded unless `?include_demo=1`.
- * - Unverified manual submissions are excluded from the default source-backed
- *   feed unless `?include_manual=1`.
+ * - Unverified manual submissions are excluded unless `?include_manual=1`.
+ * - Uses strict public allowlist serializer (no admin identities/emails exposed).
  */
 export async function GET(request: NextRequest) {
   try {
@@ -75,50 +69,7 @@ export async function GET(request: NextRequest) {
       data = data.filter((row) => row.created_by !== 'manual' && row.provenance !== 'manual')
     }
 
-    const events = data.map((row) => {
-      const sourceUrl =
-        typeof row.source_url === 'string' && isAllowedSourceUrl(row.source_url)
-          ? row.source_url
-          : undefined
-      const createdBy = String(row.created_by || 'manual')
-      const provenance =
-        typeof row.provenance === 'string'
-          ? row.provenance
-          : createdBy === 'seed-fallback'
-            ? 'demo'
-            : createdBy === 'rss-ai'
-              ? 'source-ai'
-              : createdBy === 'rss-direct'
-                ? 'source-rss'
-                : createdBy === 'manual'
-                  ? 'manual'
-                  : sourceUrl
-                    ? 'source-rss'
-                    : 'legacy-ai'
-
-      return {
-        id: row.id,
-        headline: String(row.headline || ''),
-        country: String(row.country || 'Unknown'),
-        lat: Number(row.lat),
-        lon: Number(row.lon),
-        coordPrecision: row.coord_precision || undefined,
-        impactLevel: row.impact_level,
-        category: row.category,
-        summary: String(row.summary || ''),
-        sentiment: String(row.sentiment || ''),
-        forexImpacts: Array.isArray(row.forex_impacts) ? row.forex_impacts : [],
-        confidenceScore: normalizeHeuristicScore(row.confidence_score),
-        isMarketMoving: Boolean(row.is_market_moving),
-        publishedAt: String(row.published_at || ''),
-        ingestedAt: typeof row.ingested_at === 'string' ? row.ingested_at : undefined,
-        expiresAt: String(row.expires_at || ''),
-        sourceUrl,
-        publisher: typeof row.publisher === 'string' ? row.publisher : undefined,
-        provenance,
-        createdBy,
-      }
-    })
+    const events = data.map((row) => sanitizePublicEvent(String(row.id), row))
 
     return NextResponse.json(events, {
       headers: { 'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=120' },
@@ -133,8 +84,8 @@ export async function GET(request: NextRequest) {
  * POST /api/events
  * Administrator-only endpoint to record a manual submission.
  * - Returns 401 for missing/invalid credentials, 403 for authenticated non-admin users.
- * - Stored separately from the source-backed RSS feed (`provenance: 'manual'`).
- * - Records actor identity and audit timestamps server-side.
+ * - Stores actor identity/email EXCLUSIVELY in private `event_audit_log` atomically.
+ * - Never writes or returns administrator identity fields on the public event document.
  */
 export async function POST(request: NextRequest) {
   const auth = await authorizeEventAdmin(request)
@@ -180,14 +131,23 @@ export async function POST(request: NextRequest) {
       provenance: 'manual',
       verification_status: 'unverified-manual',
       created_by: 'manual',
+    }
+
+    const eventRef = adminDb.collection('events').doc()
+    const auditRef = adminDb.collection('event_audit_log').doc()
+    const batch = adminDb.batch()
+    batch.set(eventRef, newEvent)
+    batch.set(auditRef, {
+      action: 'create',
+      event_id: eventRef.id,
       actor_uid: auth.actor.uid,
       actor_email: auth.actor.email,
       actor_role: auth.actor.role,
       audit_at: nowIso,
-    }
+    })
+    await batch.commit()
 
-    const docRef = await adminDb.collection('events').add(newEvent)
-    return NextResponse.json({ id: docRef.id, ...newEvent }, { status: 201 })
+    return NextResponse.json(sanitizePublicEvent(eventRef.id, newEvent), { status: 201 })
   } catch (error) {
     console.error('[Events POST] Error:', error instanceof Error ? error.message : 'unknown')
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

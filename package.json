@@ -11,7 +11,6 @@
     "test": "node --test tests/integrity.test.mjs tests/event-auth.test.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.91.1",
     "@google/generative-ai": "^0.24.1",
     "@opentelemetry/api": "^1.9.1",
     "@types/leaflet": "^1.9.21",
@@ -27,13 +26,10 @@
     "next": "16.2.4",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "react-leaflet": "^5.0.0",
-    "recharts": "^3.8.1",
     "rss-parser": "^3.13.0",
     "swr": "^2.4.1",
     "tailwind-merge": "^3.5.0",
     "three": "^0.184.0",
-    "web-push": "^3.6.7",
     "zustand": "^5.0.12"
   },
   "devDependencies": {
@@ -44,7 +40,6 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/three": "^0.184.0",
-    "@types/web-push": "^3.6.4",
     "eslint": "^9",
     "eslint-config-next": "16.2.4",
     "prettier": "^3.8.3",

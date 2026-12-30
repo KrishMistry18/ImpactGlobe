@@ -1,42 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { adminDb } from '@/lib/firebase/admin'
-import { isAllowedSourceUrl } from '@/lib/security/auth'
 import { authorizeEventAdmin } from '@/lib/security/eventAuth'
-import { validatePatchEventBody } from '@/lib/security/eventValidation'
-
-function normalizeHeuristicScore(raw: unknown): number {
-  const n = Number(raw)
-  if (!Number.isFinite(n) || n < 0) return 0
-  return n <= 1 ? Math.round(n * 100) : Math.min(100, Math.round(n))
-}
-
-function serializeEvent(id: string, data: FirebaseFirestore.DocumentData) {
-  return {
-    id,
-    headline: data.headline,
-    country: data.country,
-    lat: Number(data.lat),
-    lon: Number(data.lon),
-    coordPrecision: data.coord_precision || undefined,
-    impactLevel: data.impact_level,
-    category: data.category,
-    summary: data.summary,
-    sentiment: data.sentiment,
-    forexImpacts: Array.isArray(data.forex_impacts) ? data.forex_impacts : [],
-    confidenceScore: normalizeHeuristicScore(data.confidence_score),
-    isMarketMoving: Boolean(data.is_market_moving),
-    publishedAt: data.published_at,
-    ingestedAt: data.ingested_at || undefined,
-    expiresAt: data.expires_at,
-    sourceUrl:
-      typeof data.source_url === 'string' && isAllowedSourceUrl(data.source_url)
-        ? data.source_url
-        : undefined,
-    publisher: data.publisher || undefined,
-    provenance: data.provenance || undefined,
-    createdBy: data.created_by,
-  }
-}
+import { sanitizePublicEvent, validatePatchEventBody } from '@/lib/security/eventValidation'
 
 export async function GET(
   request: NextRequest,
@@ -51,9 +16,10 @@ export async function GET(
     if (!docSnap.exists) {
       return NextResponse.json({ error: 'Event not found' }, { status: 404 })
     }
-    return NextResponse.json(serializeEvent(docSnap.id, docSnap.data()!), {
-      headers: { 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600' },
-    })
+    return NextResponse.json(
+      sanitizePublicEvent(docSnap.id, docSnap.data()! as Record<string, unknown>),
+      { headers: { 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600' } },
+    )
   } catch (error) {
     console.error('[Event GET] Error:', error instanceof Error ? error.message : 'unknown')
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -62,7 +28,7 @@ export async function GET(
 
 /**
  * DELETE /api/events/[id]
- * Administrator-only deletion with audit log write.
+ * Administrator-only deletion with atomic private audit log write.
  */
 export async function DELETE(
   request: NextRequest,
@@ -107,7 +73,9 @@ export async function DELETE(
 /**
  * PATCH /api/events/[id]
  * Administrator-only editorial update.
- * Preserves original RSS publication timestamps, source_url, publisher, provenance, and created_by.
+ * - Preserves original RSS publication timestamps, source_url, publisher, provenance, and created_by.
+ * - Stores actor identity/email EXCLUSIVELY in private `event_audit_log` atomically.
+ * - Never writes or exposes administrator identity fields on the public event document.
  */
 export async function PATCH(
   request: NextRequest,
@@ -145,9 +113,6 @@ export async function PATCH(
     const updates = {
       ...parsed.data,
       updated_at: nowIso,
-      updated_by_uid: auth.actor.uid,
-      updated_by_email: auth.actor.email,
-      updated_by_role: auth.actor.role,
     }
 
     const batch = adminDb.batch()
@@ -164,7 +129,9 @@ export async function PATCH(
     await batch.commit()
 
     const updatedDoc = await ref.get()
-    return NextResponse.json(serializeEvent(updatedDoc.id, updatedDoc.data()!))
+    return NextResponse.json(
+      sanitizePublicEvent(updatedDoc.id, updatedDoc.data()! as Record<string, unknown>),
+    )
   } catch (error) {
     console.error('[Event PATCH] Error:', error instanceof Error ? error.message : 'unknown')
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

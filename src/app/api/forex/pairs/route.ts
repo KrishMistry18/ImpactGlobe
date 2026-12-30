@@ -1,6 +1,7 @@
 import { NextResponse, after } from 'next/server'
 import { getCachedForexPairs, getTopMovers } from '@/lib/forex/cache'
 import { getForexRefreshMeta, refreshStaleForexPairs } from '@/lib/forex/refresh'
+import { resolveForexFreshness } from '@/lib/forex/freshness'
 import { classifyDataFreshness } from '@/lib/news/provenance'
 import type { ForexApiResponse, ForexPair, ForexStatus } from '@/store/types'
 
@@ -11,12 +12,9 @@ const STALE_REFRESH_THRESHOLD_MIN = 60
 
 /**
  * GET /api/forex/pairs
- * Returns cached forex pairs with explicit separation between:
- *   - `providerTimestamp` / `quoteAgeMinutes`: when the provider actually observed the quote
- *   - `lastUpdated` / `cacheAgeMinutes`: when our server fetched and cached the quote
- *
- * Freshness status is derived from the QUOTE OBSERVATION timestamp whenever available,
- * so recently fetched daily/historical quotes are NEVER labeled `live`.
+ * Returns cached forex pairs with honest freshness derived from provider observation
+ * timestamps (`providerTimestamp`). Missing observation timestamps can NEVER produce
+ * a `live` or `delayed` status solely because the cache was recently fetched.
  */
 export async function GET(request: Request) {
   try {
@@ -41,17 +39,13 @@ export async function GET(request: Request) {
 
     const nowMs = Date.now()
     const pairs: ForexPair[] = rawPairs.map((p) => {
-      const cacheFresh = classifyDataFreshness(p.lastUpdated, undefined, nowMs)
-      // Derive freshness from actual provider quote observation timestamp when available.
-      const observationIso = p.providerTimestamp || p.lastUpdated
-      const quoteFresh = classifyDataFreshness(observationIso, undefined, nowMs)
-
+      const fresh = resolveForexFreshness(p.providerTimestamp, p.lastUpdated, nowMs)
       return {
         ...p,
         provider: p.provider || 'Twelve Data',
-        freshness: quoteFresh.status,
-        cacheAgeMinutes: cacheFresh.ageMinutes,
-        quoteAgeMinutes: p.providerTimestamp ? quoteFresh.ageMinutes : null,
+        freshness: fresh.status,
+        cacheAgeMinutes: fresh.cacheAgeMinutes,
+        quoteAgeMinutes: fresh.quoteAgeMinutes,
       }
     })
 
@@ -63,13 +57,29 @@ export async function GET(request: Request) {
     const newestFetchIso = fetchTimes.length > 0 ? new Date(Math.max(...fetchTimes)).toISOString() : null
     const cacheFetchFreshness = classifyDataFreshness(oldestFetchIso, undefined, nowMs)
 
-    // Quote observation age (determines truthfulness of LIVE / DELAYED / STALE / EXPIRED badge)
-    const observedTimes = pairs
-      .map((p) => Date.parse(p.providerTimestamp || p.lastUpdated))
+    // Aggregate observation freshness across ALL pairs (missing timestamp => never live!)
+    const rank: Record<ForexStatus, number> = {
+      live: 0,
+      delayed: 1,
+      stale: 2,
+      expired: 3,
+      rate_limited: 4,
+      unavailable: 5,
+    }
+    let worstStatus: ForexStatus = pairs.length > 0 ? 'live' : 'unavailable'
+    for (const p of pairs) {
+      const st = p.freshness ?? 'unavailable'
+      if (rank[st] > rank[worstStatus]) worstStatus = st
+    }
+
+    const validObservedTimes = pairs
+      .map((p) => (p.providerTimestamp ? Date.parse(p.providerTimestamp) : NaN))
       .filter((t) => Number.isFinite(t))
-    const oldestObservedIso = observedTimes.length > 0 ? new Date(Math.min(...observedTimes)).toISOString() : null
-    const newestObservedIso = observedTimes.length > 0 ? new Date(Math.max(...observedTimes)).toISOString() : null
-    const overallQuoteFreshness = classifyDataFreshness(oldestObservedIso, undefined, nowMs)
+    const newestObservedIso =
+      validObservedTimes.length > 0 ? new Date(Math.max(...validObservedTimes)).toISOString() : null
+    const oldestObservedIso =
+      validObservedTimes.length > 0 ? new Date(Math.min(...validObservedTimes)).toISOString() : null
+    const oldestObservedAge = classifyDataFreshness(oldestObservedIso, undefined, nowMs).ageMinutes
 
     const isRateLimitedNow = Boolean(
       meta.rateLimitedUntil && Date.parse(meta.rateLimitedUntil) > nowMs,
@@ -96,15 +106,7 @@ export async function GET(request: Request) {
       })
     }
 
-    let status: ForexStatus
-    if (pairs.length === 0) {
-      status = isRateLimitedNow ? 'rate_limited' : 'unavailable'
-    } else if (isRateLimitedNow) {
-      status = 'rate_limited'
-    } else {
-      status = overallQuoteFreshness.status
-    }
-
+    const status: ForexStatus = isRateLimitedNow ? 'rate_limited' : worstStatus
     const isStale = status === 'stale' || status === 'expired' || status === 'rate_limited'
     const warning =
       status === 'unavailable'
@@ -114,7 +116,7 @@ export async function GET(request: Request) {
           : status === 'expired'
             ? 'One or more cached quotes are >24h old (NOT live prices).'
             : status === 'stale'
-              ? 'Provider quote observations are delayed/stale (not live ticks). Note: free-tier Twelve Data quotes may reflect end-of-day bars.'
+              ? 'Provider quote observations are stale or missing observation timestamps (not live ticks).'
               : status === 'delayed'
                 ? 'Delayed provider quote observations (not real-time tick data).'
                 : undefined
@@ -126,7 +128,7 @@ export async function GET(request: Request) {
       lastUpdated: newestFetchIso,
       quoteObservedAt: newestObservedIso,
       cacheAgeMinutes: cacheFetchFreshness.ageMinutes,
-      quoteAgeMinutes: overallQuoteFreshness.ageMinutes,
+      quoteAgeMinutes: oldestObservedAge,
       isStale,
       refreshing,
       rateLimited: isRateLimitedNow,
