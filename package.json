@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/integrity.test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.91.1",

@@ -75,11 +75,11 @@ export async function getForexQuote(pair: string): Promise<TwelveDataQuote> {
     headers: {
       'Accept': 'application/json',
     },
+    signal: AbortSignal.timeout(10_000),
   })
 
   if (!response.ok) {
-    const error = await response.text()
-    throw new Error(`Twelve Data API error: ${response.status} ${error}`)
+    throw new Error(`Twelve Data API error: ${response.status}`)
   }
 
   const data = await response.json()
@@ -89,7 +89,11 @@ export async function getForexQuote(pair: string): Promise<TwelveDataQuote> {
   }
 
   if (data.status === 'error') {
-    throw new Error(`Twelve Data API error: ${data.message}`)
+    throw new Error(`Twelve Data API error: ${String(data.message || 'unknown').slice(0, 120)}`)
+  }
+
+  if (!data || typeof data.close !== 'string' || !Number.isFinite(Number(data.close))) {
+    throw new Error('Twelve Data quote response invalid')
   }
 
   return data
@@ -114,11 +118,11 @@ export async function getForexTimeSeries(
     headers: {
       'Accept': 'application/json',
     },
+    signal: AbortSignal.timeout(10_000),
   })
 
   if (!response.ok) {
-    const error = await response.text()
-    throw new Error(`Twelve Data API error: ${response.status} ${error}`)
+    throw new Error(`Twelve Data API error: ${response.status}`)
   }
 
   const data = await response.json()
@@ -128,7 +132,11 @@ export async function getForexTimeSeries(
   }
 
   if (data.status === 'error') {
-    throw new Error(`Twelve Data API error: ${data.message}`)
+    throw new Error(`Twelve Data API error: ${String(data.message || 'unknown').slice(0, 120)}`)
+  }
+
+  if (!data || !Array.isArray(data.values) || data.values.length === 0) {
+    throw new Error('Twelve Data time series response invalid')
   }
 
   return data
@@ -204,5 +212,8 @@ export function calculate24hChange(values: TwelveDataTimeSeriesValue[]): {
  * Extract sparkline data from time series (close prices only)
  */
 export function extractSparklineData(values: TwelveDataTimeSeriesValue[]): number[] {
-  return values.reverse().map((v) => parseFloat(v.close))
+  return [...values]
+    .reverse()
+    .map((v) => Number(v.close))
+    .filter((n) => Number.isFinite(n) && n > 0)
 }

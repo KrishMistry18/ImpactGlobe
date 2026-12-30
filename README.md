@@ -2,14 +2,14 @@
 
 # 🌍 ImpactGlobe
 
-**Real-time Geopolitical & Financial Intelligence on a 3D Globe**
+**Source-Grounded Geopolitical, Environmental & FX Monitoring Dashboard**
 
 [![Live Demo](https://img.shields.io/badge/🔗_Live_Demo-impact--globe.vercel.app-0070f3?style=for-the-badge)](https://impact-globe.vercel.app)
-[![Next.js](https://img.shields.io/badge/Next.js-black?style=for-the-badge&logo=next.js)](https://nextjs.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-%23007ACC.svg?style=for-the-badge&logo=typescript&logoColor=white)](https://typescriptlang.org)
+[![Next.js](https://img.shields.io/badge/Next.js_16-black?style=for-the-badge&logo=next.js)](https://nextjs.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript_5-%23007ACC.svg?style=for-the-badge&logo=typescript&logoColor=white)](https://typescriptlang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
-*Monitor world events, geopolitical tensions, and forex impacts — all visualized on a live interactive globe.*
+*Track source-linked world news, qualitative FX implications, cached forex quotes, and live environmental layers on an interactive 3D globe with automatic 2D Leaflet fallback.*
 
 </div>
 
@@ -17,36 +17,91 @@
 
 ## ✨ What It Does
 
-ImpactGlobe is an intelligence dashboard that pulls together global news, environmental data, and financial signals into a single real-time interface:
-
-- **3D Globe + 2D Map** — animated ripple markers on a Three.js globe, switchable to a Leaflet 2D map (with automatic 2D fallback when WebGL is unavailable)
-- **AI News Intelligence** — `/api/news/gemini` generates up to 20 structured geopolitical/market events with forex impact notes (using Groq as primary provider when `GROQ_API_KEY` is set, falling back to Google Gemini 2.0 Flash-Lite / 2.0 Flash, and static seed events if AI providers fail); a separate RSS polling endpoint (`/api/rss/poll`) parses 23 default public RSS feeds and analyzes headlines with Gemini
-- **Live Forex Panel** — top movers sorted by 24h % change across 5 major pairs (`EUR/USD`, `GBP/USD`, `USD/JPY`, `AUD/USD`, `USD/CAD`) with custom SVG sparklines (Twelve Data API, Firestore-cached, rotating 1-pair-per-call refresh endpoint)
-- **7 Environmental Overlays** — Wind speed (Open-Meteo), Temperature (Open-Meteo 2m air temp), AQI (Open-Meteo Air Quality / CAMS), Sea Surface Temp (Open-Meteo Marine), Earthquakes (USGS M2.5+ feed), Wildfires (NASA EONET v3), Storms (NASA EONET v3)
-- **Real-time Push** — Firebase Firestore `onSnapshot` listeners sync new events to connected clients
-- **Event Replay** — 24-hour chronological playback controls for news events and earthquake markers
-- **Event Modals** — click any marker for full details, AI-generated forex impact notes, and sentiment
-- **Filters** — UI controls for category, impact tier, and free-text search (plus `timeRange` support for `1h`/`6h`/`24h`/`48h` via URL query params)
-- **Live News Ticker** — scrolling headlines at the bottom
+- **3D Globe + Automatic 2D Map Fallback** — interactive Three.js globe with day/night city-lights shader, animated ripple markers, heatmaps, and wind streamlines; automatically falls back to Leaflet 2D map when WebGL is unavailable or context is lost
+- **Source-Grounded News Ingestion** — parses 23 default public RSS feeds with SSRF filtering, preserves original publisher names, URLs, and publication timestamps, deduplicates by canonical URL / GUID / headline Jaccard similarity, and uses idempotent SHA-256 Firestore document IDs
+- **Grounded AI Enrichment (Optional)** — when `GEMINI_API_KEY` is configured, Google Gemini analyzes only indexed RSS headlines and outputs factual summaries plus **qualitative, unverified** FX direction notes (no fabricated percentages). Falls back deterministically to raw RSS items if AI is unavailable
+- **Isolated Demo Mode** — illustrative static scenarios live behind an explicit **Demo** toggle in the header and are never written into the live Firestore `events` collection or labeled as `LIVE`
+- **FX Markets Panel with Explicit Freshness** — 5 major pairs (`EUR/USD`, `GBP/USD`, `USD/JPY`, `AUD/USD`, `USD/CAD`) from Twelve Data with custom SVG sparklines and explicit `LIVE` / `DELAYED` / `STALE CACHE` / `EXPIRED CACHE` / `RATE LIMITED` / `UNAVAILABLE` states
+- **7 Environmental Overlays** — Wind speed, 2m Air Temperature, Air Quality (CAMS), Sea Surface Temperature (Open-Meteo), Earthquakes (USGS M2.5+ GeoJSON), Wildfires & Severe Storms (NASA EONET v3)
+- **24-Hour Event Replay** — chronological playback scrubber for live news events and earthquakes
+- **Real-Time Synchronization** — Firebase Firestore `onSnapshot` listeners push updates to clients while excluding any legacy demo/seed entries
+- **Search, Filters & Mobile Drawer** — category, impact level, free-text search (including publisher), URL-synced time range (`1h`/`6h`/`24h`/`48h`), and collapsible right-hand rail on mobile viewports
 
 ---
 
-## 🛠️ Tech Stack Used
+## 🏗️ Architecture & Data Flow
+
+```mermaid
+flowchart LR
+    RSS["23 Public RSS Feeds"] -->|SSRF-safe fetch & dedupe| Ingest["/lib/news/ingest.ts"]
+    Ingest -->|Optional indexed headlines| Gemini["Google Gemini API"]
+    Ingest -->|Idempotent upsert + provenance| FS[("Firebase Firestore")]
+    TD["Twelve Data Free Tier"] -->|Leased, paced refresh| FXLib["/lib/forex/refresh.ts"]
+    FXLib --> FS
+    OM["Open-Meteo (Weather/AQ/Marine)"] -->|15 deg grid, 60s budget| FS
+    USGS["USGS M2.5+ & NASA EONET v3"] --> FS
+    Cron["Vercel Hobby Cron (0 0 * * *)"] -->|Bearer CRON_SECRET| HB["/api/cron/heartbeat"]
+    HB --> Ingest
+    HB --> FXLib
+    FS -->|onSnapshot / API routes| UI["Next.js 16 Client"]
+    UI -->|WebGL OK| Globe["Three.js 3D Globe"]
+    UI -->|WebGL unavailable| Map2D["Leaflet 2D Map"]
+```
+
+---
+
+## 🛠️ Tech Stack
 
 | Layer | Technology |
 |---|---|
-| Framework | Next.js 16 (App Router) |
-| Language | TypeScript |
-| 3D Globe | Three.js |
-| 2D Map | Leaflet |
+| Framework | Next.js 16 (App Router, Turbopack) |
+| Language | TypeScript 5 (`strict: true`, build checks enabled) |
+| 3D Globe | Three.js 0.184 |
+| 2D Map | Leaflet 1.9 |
 | Styling | Tailwind CSS v4 |
-| State | Zustand |
-| Data Fetching | SWR |
-| Database | Firebase Firestore |
-| AI | Google Gemini (2.0 Flash-Lite / 2.0 Flash / 1.5 Flash) + optional Groq |
-| Forex | Twelve Data API |
-| Charts | Custom SVG sparklines |
-| Deployment | Vercel |
+| State & Fetching | Zustand, SWR |
+| Database & Auth | Firebase Firestore & Admin SDK |
+| AI (optional) | Google Gemini (`gemini-2.0-flash-lite` / `2.0-flash` / `1.5-flash`) |
+| Market Data | Twelve Data API (free tier) |
+| Environmental | Open-Meteo (Forecast, Air Quality, Marine), USGS, NASA EONET v3 |
+| Charts | Custom inline SVG sparklines |
+| Tests | Node.js built-in test runner (`node --test`) |
+| Hosting | Vercel (Hobby free tier) |
+
+---
+
+## 🌐 Genuine Data Sources & Refresh Intervals
+
+| Feed / Layer | Source | Production Refresh Mechanism | Cache TTL |
+|---|---|---|---|
+| Geopolitical & macro news | 23 public RSS feeds (`src/lib/rss/sources.ts`) | Daily Vercel Cron + leased on-demand ingest (`>=30m` gap) | 72h event retention |
+| FX quotes & 24h sparklines | Twelve Data API (`EUR/USD`, `GBP/USD`, `USD/JPY`, `AUD/USD`, `USD/CAD`) | Daily Vercel Cron + leased single-pair background refresh when `>=60m` stale (`5m` cooldown) | 60m target (`EXPIRED > 24h`) |
+| Earthquakes (M2.5+) | USGS GeoJSON feed | On-demand cached route | 5 min |
+| Wildfires & Severe Storms | NASA EONET v3 | On-demand cached route | 15 min |
+| Wind & 2m Temperature | Open-Meteo Forecast API (15° grid) | On-demand leased `after()` refresh | 6 hr |
+| Air Quality (PM2.5 / EAQI) | Open-Meteo Air Quality / CAMS (15° grid) | On-demand leased `after()` refresh | 6 hr |
+| Sea Surface Temperature | Open-Meteo Marine API (15° grid) | On-demand leased `after()` refresh | 48 hr |
+
+### Vercel Hobby Scheduling Constraints
+
+`vercel.json` configures **1** daily cron job (within Vercel Hobby's free-tier limits):
+
+| Path | Schedule | Auth |
+|---|---|---|
+| `/api/cron/heartbeat` | `0 0 * * *` (daily, 00:00 UTC) | `Authorization: Bearer <CRON_SECRET>` or `x-cron-secret` / `x-admin-secret` |
+
+The daily cron directly invokes internal modules (`runGroundedRssIngest`, `refreshStaleForexPairs`, USGS, and EONET refreshers) via `Promise.allSettled` — it does **not** make self-referential HTTP requests or forward secrets. Automated sub-daily / 4-hour scheduling is **not** claimed on Vercel Hobby; freshness between daily cron runs relies on strictly leased, rate-limited on-demand background refreshes.
+
+---
+
+## 🔒 Security Design
+
+- **Fail-Closed Auth (`src/lib/security/auth.ts`)**: All privileged routes (`/api/cron/*`, `/api/rss/poll`, `/api/rss/trigger`, `/api/news/refresh`, `/api/forex/refresh`, `/api/forex/init`, `DELETE /api/env/clear-cache`) use constant-time `crypto.timingSafeEqual` verification and deny access whenever secrets are unset or shorter than 8 characters.
+- **No Secret Forwarding**: `/api/rss/trigger` now requires authentication and runs ingestion directly rather than forwarding `ADMIN_SECRET` over HTTP.
+- **SSRF Protection**: RSS fetching allows only public `http:`/`https:` URLs, blocks loopback/private/link-local/cloud-metadata hosts (including redirects), enforces timeouts (8s), and caps feed body size (5 MB).
+- **Serverless Concurrency & Quota Protection (`src/lib/security/locks.ts`)**: Atomic Firestore transactions provide distributed single-flight leases (`system_locks`) and durable fixed-window rate limiting (`rate_limits`). `/api/forex/sparkline/[pair]` serves cached Firestore data only.
+- **Input & Provenance Validation**: Event write APIs (`POST`/`PATCH`) validate types, bounds, enums, and URL protocols. LLM outputs must reference a valid `sourceIndex`, retain the original feed URL/publisher/`pubDate`, and have fabricated percentage moves stripped.
+- **Firestore Security Rules (`firestore.rules`)**: Client reads are restricted to public display collections (`events`, `forex_cache`, public `env_data_cache` docs); **all client writes are denied** (server routes write via Admin SDK). Deploy `firestore.rules` manually in Firebase Console.
 
 ---
 
@@ -54,98 +109,46 @@ ImpactGlobe is an intelligence dashboard that pulls together global news, enviro
 
 ### Prerequisites
 
-- Node.js 18+
-- [Firebase](https://firebase.google.com) project (Firestore enabled)
-- [Google Gemini API key](https://aistudio.google.com/app/apikey) (free)
-- [Twelve Data API key](https://twelvedata.com) (free tier)
+- Node.js 20+ (tested on Node 24)
+- Firebase project with Firestore enabled
+- Optional: [Google Gemini API key](https://aistudio.google.com/app/apikey) (free tier) for grounded AI summaries
+- Optional: [Twelve Data API key](https://twelvedata.com) (free tier) for forex quotes
 
-### 1. Clone & Install
-
-```bash
-git clone https://github.com/KrishMistry18/ImpactGlobe.git
-cd ImpactGlobe
-npm install
-```
-
-### 2. Environment Variables
+### Install & Run
 
 ```bash
+npm ci
 cp .env.example .env.local
+# Populate Firebase, CRON_SECRET, ADMIN_SECRET, and optional API keys
+npm run dev
 ```
 
-Fill in your keys from `.env.example` (Firebase config + API keys).
-
-### 3. Run Dev Server
+### Verification Commands
 
 ```bash
-npm run dev
-# Open http://localhost:3000
-```
-
-### 4. Seed Initial Data
-
-On first load the app auto-calls `/api/news/gemini` to generate 20 events. Trigger manually anytime:
-
-```
-http://localhost:3000/api/news/gemini?force=1
+npm test          # Automated integrity, auth, SSRF, dedupe, provenance & freshness tests
+npm run typecheck # Strict TypeScript check (tsc --noEmit)
+npm run lint      # ESLint
+npm run build     # Next.js production build (strict TypeScript enforced)
 ```
 
 ---
 
-## 📁 Project Structure
+## ⚠️ Known Limitations
 
-```
-src/
-├── app/
-│   ├── api/
-│   │   ├── env/        # Environmental endpoints (weather, AQI, earthquakes...)
-│   │   ├── events/     # Globe event CRUD
-│   │   ├── forex/      # Forex data + sparklines
-│   │   ├── news/       # Gemini AI news generation
-│   │   ├── rss/        # RSS feed polling
-│   │   └── cron/       # Scheduled cleanup + heartbeat
-│   └── page.tsx        # Main app page
-├── components/
-│   ├── globe/          # Three.js globe renderer + heatmap utils
-│   ├── map/            # Leaflet 2D map
-│   ├── layout/         # AppShell, TopBar
-│   └── ui/             # All panels and overlays
-├── hooks/              # useEnvLayer, custom hooks
-├── lib/
-│   ├── env/            # Environmental data fetchers
-│   ├── forex/          # Twelve Data integration
-│   ├── gemini/         # Gemini AI client
-│   ├── realtime/       # Firebase realtime hook
-│   └── firebase/       # Firebase client (browser + server + admin)
-└── store/              # Zustand global store + types
-```
+- **Vercel Hobby Cron Frequency**: Scheduled cron runs once daily at 00:00 UTC. Between runs, forex/env/RSS refresh only when visitors trigger cooldown-protected background jobs.
+- **Coordinate Precision**: RSS articles rarely contain lat/lon coordinates; events are geocoded to approximate **country-level coordinates** (`coordPrecision: "country"`). Use USGS/NASA EONET layers for exact hazard coordinates.
+- **Open-Meteo Grid Resolution**: Global heatmap passes use a 15° sampling grid (~312 points in 4 batches) so refreshes finish within Vercel Hobby's 60-second `maxDuration` cap.
+- **Temperature Layer Naming**: Internal key `temperature_anomaly` stores and displays **actual 2m air temperature (°C)**, not deviation from a historical baseline.
+- **Qualitative FX Notes Only**: AI-generated forex commentary is directional and unverified — no historical backtesting, observed move percentages, or predictive accuracy claims are made.
+- **Firestore Rules Deployment**: `firestore.rules` is included in the repository for manual review and deployment via Firebase Console / Firebase CLI.
+- **Unused Dependencies**: `recharts`, `react-leaflet`, `@anthropic-ai/sdk`, and `web-push` remain in `package.json` pending optional cleanup.
 
 ---
 
-## ⚙️ Scheduled Jobs & Refresh Cadence
+## 📄 Responsible-Use Disclosure
 
-**Production (`vercel.json`):** Currently configures **1** Vercel Cron job:
-
-| Path | Schedule |
-|---|---|
-| `/api/cron/heartbeat` | Daily at `0 0 * * *` (00:00 UTC) |
-
-> Note: `/api/cron/heartbeat` currently checks `x-admin-secret` in production, so automated Vercel Cron invocation requires aligning auth headers or configuring per-route cron entries.
-
-**Local Development Simulator (`/api/cron/heartbeat`):** In `NODE_ENV=development`, the client pings `/api/cron/heartbeat` every minute and triggers due routes on the following schedule:
-
-| Job | Dev Interval | Notes |
-|---|---|---|
-| Forex refresh (`/api/forex/refresh`) | Every 1 min | Rotates 1 of 5 pairs per call (4-min per-pair cache guard) |
-| AI news (`/api/news/gemini`) | Pinged every 1 min | In-memory 4-hr success guard / 2-min retry gap |
-| Earthquake data (`/api/env/earthquakes`) | Every 5 min | 5-min Firestore cache |
-| Wildfire data (`/api/env/wildfires`) | Every 15 min | 15-min Firestore cache |
-| AQI data (`/api/env/aqi`) | Every 30 min | 6-hr Firestore cache, background refresh |
-| Data cleanup (`/api/cron/cleanup`) | Every 30 min | 6-hr run guard (72-hr retention window) |
-| Wind/Temperature (`/api/env/weather`) | Every 1 hr | 6-hr Firestore cache, background refresh |
-| Sea temperature (`/api/env/sea-temp`) | Every 6 hr | 48-hr Firestore cache, background refresh |
-
-`/api/rss/poll` is **not** scheduled in `vercel.json` or `heartbeat`; it is triggered manually or via `/api/rss/trigger`.
+ImpactGlobe is an informational and portfolio engineering project. It does **not** provide financial, trading, investment, or emergency-response advice. AI-generated summaries and qualitative FX implications may contain errors and are strictly labeled as unverified. Always verify events directly against linked primary publishers and official agencies (USGS, NASA, central banks).
 
 ---
 

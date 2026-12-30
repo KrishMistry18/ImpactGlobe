@@ -214,9 +214,9 @@ export function EnvDataPanel() {
       icon={<meta.Icon className="h-4 w-4" />}
       accent={meta.accent}
       subtitle={
-        <span className="flex items-center justify-between">
+        <span className="flex items-center justify-between gap-2">
           <span>Source: {meta.source}</span>
-          {data?.updatedAt && (
+          {data?.updatedAt && Number.isFinite(Date.parse(data.updatedAt)) && (
             <span>Updated {formatDistanceToNow(new Date(data.updatedAt), { addSuffix: true })}</span>
           )}
         </span>

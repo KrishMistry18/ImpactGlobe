@@ -1,102 +1,100 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { isCronOrAdminAuthorized } from '@/lib/security/auth'
+import { runGroundedRssIngest } from '@/lib/news/ingest'
+import { refreshStaleForexPairs } from '@/lib/forex/refresh'
+import { adminDb } from '@/lib/firebase/admin'
+import { getRecentEarthquakes } from '@/lib/env/usgs'
+import { getWildfires, getStorms } from '@/lib/env/eonet'
+
+export const maxDuration = 60
 
 /**
  * GET /api/cron/heartbeat
- * Local development cron simulator.
- * Called by the browser every minute via useEffect in the app.
- * In production, Vercel crons handle this automatically.
+ * Scheduled daily Vercel Hobby cron entrypoint (`0 0 * * *`).
  *
- * Fires all cron jobs based on current time:
- * - Forex refresh: every minute (minute % 5 determines which pair)
- * - RSS poll: every 10 minutes (skips if Gemini cache < 4h)
- * - Earthquakes: every 5 minutes
- * - Wildfires: every 15 minutes
- * - AQI: every 30 minutes
- * - Weather: every 60 minutes
- * - Sea temp: every 360 minutes (6 hours)
+ * Security:
+ * - Fail-closed: accepts `Authorization: Bearer <CRON_SECRET>`, `x-cron-secret`, or `x-admin-secret`.
+ * - Calls internal modules directly (NO self-HTTP fetches forwarding secrets).
+ * - Awaits all jobs cleanly before returning so Vercel does not kill work mid-flight.
  */
 export async function GET(request: NextRequest) {
-  // Only allow in development or with admin secret
-  const adminSecret = request.headers.get('x-admin-secret')
-  const isDev = process.env.NODE_ENV === 'development'
-
-  if (!isDev && adminSecret !== process.env.ADMIN_SECRET) {
+  if (!isCronOrAdminAuthorized(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const now = new Date()
-  const minute = now.getMinutes()
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
-  const cronSecret = process.env.CRON_SECRET || ''
-  const headers = { 'x-cron-secret': cronSecret }
+  const startedAt = new Date().toISOString()
 
-  const jobs: { name: string; url: string; shouldRun: boolean }[] = [
-    {
-      name: 'forex-refresh',
-      url: `${appUrl}/api/forex/refresh`,
-      shouldRun: true, // every minute
-    },
-    {
-      name: 'news-gemini',
-      url: `${appUrl}/api/news/gemini`,
-      // Fire every minute — the route's own 2-min retry gap and 4-hour
-      // success cadence control actual Gemini API call frequency.
-      // This lets retries land automatically without waiting an hour.
-      shouldRun: true,
-    },
-    {
-      name: 'earthquakes',
-      url: `${appUrl}/api/env/earthquakes`,
-      shouldRun: minute % 5 === 0,
-    },
-    {
-      name: 'wildfires',
-      url: `${appUrl}/api/env/wildfires`,
-      shouldRun: minute % 15 === 0,
-    },
-    {
-      name: 'aqi',
-      url: `${appUrl}/api/env/aqi`,
-      shouldRun: minute % 30 === 0,
-    },
-    {
-      name: 'weather',
-      url: `${appUrl}/api/env/weather`,
-      shouldRun: minute === 0,
-    },
-    {
-      name: 'sea-temp',
-      url: `${appUrl}/api/env/sea-temp`,
-      shouldRun: minute === 0 && now.getHours() % 6 === 0,
-    },
-    {
-      name: 'cleanup',
-      url: `${appUrl}/api/cron/cleanup`,
-      // Run every 30 minutes to keep data fresh
-      shouldRun: minute % 30 === 0,
-    },
-  ]
+  const [rssRes, forexRes, quakesRes, firesRes, stormsRes] = await Promise.allSettled([
+    runGroundedRssIngest({ minGapMs: 30 * 60_000 }),
+    refreshStaleForexPairs({ maxPairs: 5, minAgeMinutes: 60, enforceCooldown: false }),
+    (async () => {
+      const earthquakes = await getRecentEarthquakes()
+      const now = new Date()
+      await adminDb.collection('env_data_cache').doc('earthquakes').set(
+        {
+          data: { type: 'earthquakes', updatedAt: now.toISOString(), earthquakes },
+          fetched_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + 300_000).toISOString(),
+        },
+        { merge: true },
+      )
+      return earthquakes.length
+    })(),
+    (async () => {
+      const wildfires = await getWildfires()
+      const now = new Date()
+      await adminDb.collection('env_data_cache').doc('wildfires').set(
+        {
+          data: { type: 'wildfires', updatedAt: now.toISOString(), wildfires },
+          fetched_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + 900_000).toISOString(),
+        },
+        { merge: true },
+      )
+      return wildfires.length
+    })(),
+    (async () => {
+      const storms = await getStorms()
+      const now = new Date()
+      await adminDb.collection('env_data_cache').doc('storms').set(
+        {
+          data: { type: 'storms', updatedAt: now.toISOString(), storms },
+          fetched_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + 900_000).toISOString(),
+        },
+        { merge: true },
+      )
+      return storms.length
+    })(),
+  ])
 
-  const triggered: string[] = []
-
-  // Fire all due jobs in parallel (non-blocking)
-  await Promise.allSettled(
-    jobs
-      .filter((j) => j.shouldRun)
-      .map(async (job) => {
-        try {
-          await fetch(job.url, { headers })
-          triggered.push(job.name)
-        } catch {
-          // Silently ignore — job will retry next cycle
-        }
-      })
-  )
-
-  return NextResponse.json({
+  const summary = {
     ok: true,
-    minute,
-    triggered,
-    skipped: jobs.filter((j) => !j.shouldRun).map((j) => j.name),
-  })
+    startedAt,
+    completedAt: new Date().toISOString(),
+    jobs: {
+      rssIngest:
+        rssRes.status === 'fulfilled'
+          ? { ok: rssRes.value.success, mode: rssRes.value.mode, created: rssRes.value.created, skipped: rssRes.value.skipped }
+          : { ok: false, error: 'ingest failed' },
+      forexRefresh:
+        forexRes.status === 'fulfilled'
+          ? { ok: forexRes.value.errors.length === 0, updated: forexRes.value.updated.length, rateLimited: forexRes.value.rateLimited }
+          : { ok: false, error: 'forex refresh failed' },
+      earthquakes:
+        quakesRes.status === 'fulfilled'
+          ? { ok: true, count: quakesRes.value }
+          : { ok: false, error: 'earthquakes failed' },
+      wildfires:
+        firesRes.status === 'fulfilled'
+          ? { ok: true, count: firesRes.value }
+          : { ok: false, error: 'wildfires failed' },
+      storms:
+        stormsRes.status === 'fulfilled'
+          ? { ok: true, count: stormsRes.value }
+          : { ok: false, error: 'storms failed' },
+    },
+  }
+
+  return NextResponse.json(summary, { headers: { 'Cache-Control': 'no-store' } })
 }

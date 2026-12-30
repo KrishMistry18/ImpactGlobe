@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { adminDb } from '@/lib/firebase/admin'
+import { isCronOrAdminAuthorized } from '@/lib/security/auth'
 
 const SEVENTY_TWO_HOURS_MS = 72 * 60 * 60 * 1000  // 3 days retention window
 const CLEANUP_INTERVAL_MS  =  6 * 60 * 60 * 1000  // run at most every 6 hours
@@ -27,12 +28,9 @@ async function deleteInBatches(query: FirebaseFirestore.Query) {
 }
 
 export async function GET(request: NextRequest) {
-  const cronSecret = request.headers.get('x-cron-secret')
-  const adminSecret = request.headers.get('x-admin-secret')
-  const isDev = process.env.NODE_ENV === 'development'
   const isForced = request.nextUrl.searchParams.get('force') === '1'
 
-  if (!isDev && cronSecret !== process.env.CRON_SECRET && adminSecret !== process.env.ADMIN_SECRET) {
+  if (!isCronOrAdminAuthorized(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 

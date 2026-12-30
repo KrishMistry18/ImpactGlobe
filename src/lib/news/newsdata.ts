@@ -234,14 +234,13 @@ function inferForexImpacts(
 
   const isNegative = ['Crisis', 'Natural Disaster', 'Sanctions', 'Geopolitical'].includes(category)
   const direction: 1 | -1 = isNegative ? -1 : 1
-  const moveAbs = magnitude === 'Large' ? '0.8' : magnitude === 'Medium' ? '0.4' : '0.15'
 
   impacts.push({
     pair,
     direction,
     magnitude,
-    movePercent: `${direction > 0 ? '+' : '-'}${moveAbs}%`,
-    reasoning: `${country} ${category.toLowerCase()} event affects ${currency}`,
+    reasoning: `${country} ${category.toLowerCase()} event may affect ${currency} (qualitative heuristic, unverified)`,
+    analysisType: 'qualitative-unverified',
   })
 
   return impacts
@@ -396,27 +395,31 @@ export async function fetchNewsDataEvents(): Promise<GlobeEvent[]> {
             ? 'Negative market sentiment'
             : 'Neutral market sentiment'
 
-        // Use current time as publishedAt so events appear as real-time on the globe.
-        // The article's original pubDate can be many hours old (NewsData.io caches articles),
-        // causing the globe to show "17h ago" for every event. We stamp with NOW on ingest.
-        const now = new Date()
+        // Preserve the article's actual publication timestamp (never fabricate Date.now()).
+        const parsedPubMs = Date.parse(article.pubDate)
+        if (!Number.isFinite(parsedPubMs)) continue
+        const publishedAt = new Date(parsedPubMs).toISOString()
+        const ingestedAt = new Date().toISOString()
         events.push({
           id: `nd-${article.article_id}`,
           headline: article.title.slice(0, 100),
           country: coords.name,
           lat: coords.lat,
           lon: coords.lon,
+          coordPrecision: 'country',
           impactLevel,
           category,
           summary: description.slice(0, 250) || article.title,
           sentiment,
           forexImpacts,
-          confidenceScore: 70,
+          confidenceScore: 65,
           isMarketMoving: impactLevel === 'Critical',
-          publishedAt: now.toISOString(),
-          expiresAt: new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString(),
+          publishedAt,
+          ingestedAt,
+          expiresAt: new Date(parsedPubMs + 72 * 60 * 60 * 1000).toISOString(),
           sourceUrl: article.link,
-          createdBy: 'ai-auto',
+          provenance: 'source-rss',
+          createdBy: 'rss-direct',
         })
       }
     } catch (err) {

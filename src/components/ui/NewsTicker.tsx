@@ -1,62 +1,60 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
 import { useGlobeStore } from '@/store/useGlobeStore'
+import { getDemoEvents } from '@/hooks/useDisplayEvents'
 import { ImpactBadge } from './ImpactBadge'
 import { formatTimeAgo } from '@/lib/utils/format'
 
 export function NewsTicker() {
-  const events = useGlobeStore((s) => s.events)
+  const liveEvents = useGlobeStore((s) => s.events)
+  const demoMode = useGlobeStore((s) => s.demoMode)
   const setSelectedEvent = useGlobeStore((s) => s.setSelectedEvent)
   const tickerRef = useRef<HTMLDivElement>(null)
 
-  // Sort by publishedAt descending (most recent first)
-  const sortedEvents = [...events].sort(
-    (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+  const sourceEvents = demoMode ? getDemoEvents() : liveEvents
+
+  const sortedEvents = [...sourceEvents].sort(
+    (a, b) => (Date.parse(b.publishedAt) || 0) - (Date.parse(a.publishedAt) || 0),
   )
 
-  // Duplicate events for seamless infinite loop
-  const tickerEvents = [...sortedEvents, ...sortedEvents]
+  if (sortedEvents.length === 0) return null
 
-  // Pause animation on hover
+  const tickerEvents = [...sortedEvents, ...sortedEvents]
+  const duration = Math.max(30, sortedEvents.length * 6)
+
   const handleMouseEnter = () => {
-    if (tickerRef.current) {
-      tickerRef.current.style.animationPlayState = 'paused'
-    }
+    if (tickerRef.current) tickerRef.current.style.animationPlayState = 'paused'
   }
   const handleMouseLeave = () => {
-    if (tickerRef.current) {
-      tickerRef.current.style.animationPlayState = 'running'
-    }
+    if (tickerRef.current) tickerRef.current.style.animationPlayState = 'running'
   }
-
-  if (events.length === 0) return null
-
-  // Adjust ticker speed based on number of events (more events = faster scroll)
-  const duration = Math.max(30, sortedEvents.length * 6)
 
   return (
     <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-border-subtle bg-bg-surface/95 backdrop-blur-sm">
-      {/* Live indicator bar */}
       <div className="flex items-center gap-2 border-b border-border-subtle/50 px-3 py-0.5">
-        <span className="flex items-center gap-1.5">
-          <span className="relative flex h-2 w-2">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-impact-critical opacity-75" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-impact-critical" />
+        {demoMode ? (
+          <span className="text-[10px] font-semibold uppercase tracking-widest text-amber-300">
+            Demo Scenarios
           </span>
-          <span className="text-[10px] font-semibold uppercase tracking-widest text-impact-critical">
-            Live
+        ) : (
+          <span className="flex items-center gap-1.5">
+            <span className="relative flex h-2 w-2">
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+            </span>
+            <span className="text-[10px] font-semibold uppercase tracking-widest text-emerald-300">
+              Source Feed
+            </span>
           </span>
-        </span>
+        )}
         <span className="text-[10px] text-text-muted">
-          {sortedEvents.length} events tracked
+          {sortedEvents.length} {demoMode ? 'static sample items' : 'source-linked events'}
         </span>
-        <span className="ml-auto text-[10px] text-text-muted">
+        <span className="ml-auto hidden text-[10px] text-text-muted sm:inline">
           Hover to pause
         </span>
       </div>
 
-      {/* Scrolling ticker */}
       <div
         className="relative h-10 overflow-hidden"
         onMouseEnter={handleMouseEnter}
@@ -65,9 +63,7 @@ export function NewsTicker() {
         <div
           ref={tickerRef}
           className="absolute flex h-full items-center gap-8 whitespace-nowrap"
-          style={{
-            animation: `ticker ${duration}s linear infinite`,
-          }}
+          style={{ animation: `ticker ${duration}s linear infinite` }}
         >
           {tickerEvents.map((event, index) => (
             <button
@@ -80,17 +76,19 @@ export function NewsTicker() {
                 {event.headline}
               </span>
               <span className="text-xs text-text-muted">•</span>
-              <span className="text-xs text-text-secondary">{event.country}</span>
-              <span className="text-xs text-text-muted">
-                {formatTimeAgo(event.publishedAt)}
+              <span className="text-xs text-text-secondary">
+                {event.publisher || event.country}
               </span>
-              {/* Separator */}
+              {!demoMode && event.publishedAt && Number.isFinite(Date.parse(event.publishedAt)) && (
+                <span className="text-xs text-text-muted">
+                  {formatTimeAgo(event.publishedAt)}
+                </span>
+              )}
               <span className="inline-block w-12 border-l border-border-subtle/40" />
             </button>
           ))}
         </div>
 
-        {/* Gradient fade edges */}
         <div className="pointer-events-none absolute left-0 top-0 h-full w-24 bg-gradient-to-r from-bg-surface/95 to-transparent" />
         <div className="pointer-events-none absolute right-0 top-0 h-full w-24 bg-gradient-to-l from-bg-surface/95 to-transparent" />
       </div>

@@ -3,12 +3,12 @@ import { after } from 'next/server'
 import { adminDb } from '@/lib/firebase/admin'
 import { fetchGlobalSeaTemp } from '@/lib/env/seatemp'
 import { interpolateToGrid, gridToJSON } from '@/lib/env/gridInterpolator'
+import { acquireLease, releaseLease } from '@/lib/security/locks'
 import type { EnvLayerData, SeaTempPoint } from '@/store/types'
 
 const KEY = 'sea_temp'
 const CACHE_MS = 172_800_000 // 48h
-
-let refreshing = false
+const LOCK_NAME = 'env_seatemp_refresh'
 
 export const maxDuration = 60; // Max allowed on Vercel Hobby
 
@@ -23,29 +23,32 @@ export async function GET() {
     const points: SeaTempPoint[] = row?.data?.points ?? []
     const stale = !row?.expires_at || new Date(row.expires_at).getTime() <= now.getTime()
 
-    if (stale && !refreshing) {
-      refreshing = true
-      console.log('[SeaTemp] Cache stale/missing → starting background refresh')
-      after(async () => {
-        try {
-          const { points: fresh, complete } = await fetchGlobalSeaTemp()
-          if (!complete || fresh.length === 0) {
-            console.warn('[SeaTemp] Background pass incomplete; not overwriting cache')
-            return
+    let refreshing = false
+    if (stale) {
+      const lease = await acquireLease(LOCK_NAME, 70_000)
+      if (lease.acquired) {
+        refreshing = true
+        console.log('[SeaTemp] Cache stale/missing → starting leased background refresh')
+        after(async () => {
+          try {
+            const { points: fresh, complete } = await fetchGlobalSeaTemp()
+            if (!complete || fresh.length === 0) {
+              console.warn('[SeaTemp] Background pass incomplete; preserving cache')
+              return
+            }
+            await adminDb.collection('env_data_cache').doc(KEY).set({
+              layer_type: KEY,
+              data: { points: fresh },
+              fetched_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + CACHE_MS).toISOString(),
+            }, { merge: true })
+          } catch (err) {
+            console.error('[SeaTemp] Background refresh error:', err instanceof Error ? err.message : 'unknown')
+          } finally {
+            await releaseLease(LOCK_NAME, lease.token)
           }
-          await adminDb.collection('env_data_cache').doc(KEY).set({
-            layer_type: KEY,
-            data: { points: fresh },
-            fetched_at: new Date().toISOString(),
-            expires_at: new Date(Date.now() + CACHE_MS).toISOString(),
-          }, { merge: true })
-          console.log(`[SeaTemp] Background refresh cached: ${fresh.length} pts`)
-        } catch (err) {
-          console.error('[SeaTemp] Background refresh error:', err)
-        } finally {
-          refreshing = false
-        }
-      })
+        })
+      }
     }
 
     const seaTempGrid = points.length > 0

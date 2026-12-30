@@ -12,19 +12,52 @@ import {
   isValidCoord,
   TIME_RANGE_HOURS,
 } from "@/lib/constants";
-import type { GlobeEvent, Filters, ImpactLevel } from "@/store/types";
+import { SEED_EVENTS } from "@/lib/news/seedData";
+import type { GlobeEvent, Filters, ImpactLevel, EventCategory } from "@/store/types";
 
 const MAX_PER_TIER = 5;
 const TIERS: ImpactLevel[] = ["Critical", "High", "Medium", "Low"];
 
-/** Apply the active filters (time/category/impact/search) to a list of events. */
-function applyFilters(events: GlobeEvent[], filters: Filters): GlobeEvent[] {
-  const hours = TIME_RANGE_HOURS[filters.timeRange] ?? 48;
-  const cutoff = Date.now() - hours * 3_600_000;
+/** Static demonstration events — ONLY ever returned when the user enables Demo Mode. */
+export function getDemoEvents(): GlobeEvent[] {
+  return SEED_EVENTS.map((e, i) => ({
+    id: `demo-${i}`,
+    headline: e.headline,
+    country: e.country,
+    lat: e.lat,
+    lon: e.lon,
+    coordPrecision: "country",
+    impactLevel: e.impactLevel as ImpactLevel,
+    category: e.category as EventCategory,
+    summary: e.summary,
+    sentiment: e.sentiment,
+    forexImpacts: (e.forexImpacts || []).map((fx) => ({
+      pair: fx.pair,
+      direction: fx.direction as 1 | -1,
+      magnitude: fx.magnitude as "Large" | "Medium" | "Small",
+      reasoning: fx.reasoning,
+      analysisType: "demo" as const,
+    })),
+    confidenceScore: 0,
+    isMarketMoving: e.impactLevel === "Critical" || e.impactLevel === "High",
+    publishedAt: "", // No fake timestamp — demo events are explicitly illustrative
+    expiresAt: "",
+    provenance: "demo" as const,
+    createdBy: "seed-fallback" as const,
+  }));
+}
 
-  let out = events.filter(
-    (e) => new Date(e.publishedAt).getTime() >= cutoff,
-  );
+/** Apply the active filters (time/category/impact/search) to a list of events. */
+function applyFilters(events: GlobeEvent[], filters: Filters, skipTimeFilter = false): GlobeEvent[] {
+  let out = events;
+  if (!skipTimeFilter) {
+    const hours = TIME_RANGE_HOURS[filters.timeRange] ?? 48;
+    const cutoff = Date.now() - hours * 3_600_000;
+    out = out.filter((e) => {
+      const ts = Date.parse(e.publishedAt);
+      return Number.isFinite(ts) && ts >= cutoff;
+    });
+  }
 
   if (filters.categories.length > 0) {
     out = out.filter((e) => filters.categories.includes(e.category));
@@ -38,17 +71,13 @@ function applyFilters(events: GlobeEvent[], filters: Filters): GlobeEvent[] {
       (e) =>
         e.headline.toLowerCase().includes(q) ||
         e.country.toLowerCase().includes(q) ||
-        e.summary.toLowerCase().includes(q),
+        e.summary.toLowerCase().includes(q) ||
+        (e.publisher ?? "").toLowerCase().includes(q),
     );
   }
   return out;
 }
 
-/**
- * Pick up to 5 events per tier, spread across the 47-hour window so the globe
- * shows events from "just now" AND several hours ago rather than only the
- * newest. Empty buckets fall back to newest-available.
- */
 function spreadPick(tier: GlobeEvent[]): GlobeEvent[] {
   if (tier.length <= MAX_PER_TIER) return tier;
 
@@ -63,13 +92,10 @@ function spreadPick(tier: GlobeEvent[]): GlobeEvent[] {
     const bucketStart = bucketEnd - bucketMs;
     const inBucket = tier
       .filter((e) => {
-        const t = new Date(e.publishedAt).getTime();
-        return t >= bucketStart && t < bucketEnd && !used.has(e.id);
+        const t = Date.parse(e.publishedAt);
+        return Number.isFinite(t) && t >= bucketStart && t < bucketEnd && !used.has(e.id);
       })
-      .sort(
-        (a, b) =>
-          new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime(),
-      );
+      .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
     if (inBucket.length > 0) {
       picked.push(inBucket[0]);
       used.add(inBucket[0].id);
@@ -79,19 +105,12 @@ function spreadPick(tier: GlobeEvent[]): GlobeEvent[] {
   if (picked.length < MAX_PER_TIER) {
     const rest = tier
       .filter((e) => !used.has(e.id))
-      .sort(
-        (a, b) =>
-          new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime(),
-      );
+      .sort((a, b) => (Date.parse(b.publishedAt) || 0) - (Date.parse(a.publishedAt) || 0));
     picked.push(...rest.slice(0, MAX_PER_TIER - picked.length));
   }
   return picked;
 }
 
-/**
- * De-overlap events that share a location using a golden-angle spiral, so each
- * shows as its own ripple instead of stacking on one pixel.
- */
 function jitterColocated(events: GlobeEvent[]): GlobeEvent[] {
   const seen = new Map<string, number>();
   return events.map((e) => {
@@ -109,14 +128,9 @@ function jitterColocated(events: GlobeEvent[]): GlobeEvent[] {
   });
 }
 
-/**
- * Derive the set of GlobeEvents to render given the active layer:
- *  - heatmap layers → no markers (the heatmap is the visualization)
- *  - marker layers (quakes/fires/storms) → converted env markers
- *  - none → filtered news events (≤5 per tier, jittered)
- */
 export function useDisplayEvents(): GlobeEvent[] {
   const newsEvents = useGlobeStore((s) => s.events);
+  const demoMode = useGlobeStore((s) => s.demoMode);
   const activeEnvLayer = useGlobeStore((s) => s.activeEnvLayer);
   const envLayerData = useGlobeStore((s) => s.envLayerData);
   const filters = useGlobeStore((s) => s.filters);
@@ -134,13 +148,13 @@ export function useDisplayEvents(): GlobeEvent[] {
       return (envLayerData?.storms ?? []).map(convertStormToEvent);
     }
 
-    // activeEnvLayer === "none" → filtered news events
-    const valid = applyFilters(newsEvents, filters).filter((e) =>
+    const source = demoMode ? getDemoEvents() : newsEvents;
+    const valid = applyFilters(source, filters, demoMode).filter((e) =>
       isValidCoord(e.lat, e.lon),
     );
-    const chosen = TIERS.flatMap((tier) =>
-      spreadPick(valid.filter((e) => e.impactLevel === tier)),
-    );
+    const chosen = demoMode
+      ? TIERS.flatMap((tier) => valid.filter((e) => e.impactLevel === tier).slice(0, MAX_PER_TIER))
+      : TIERS.flatMap((tier) => spreadPick(valid.filter((e) => e.impactLevel === tier)));
     return jitterColocated(chosen);
-  }, [activeEnvLayer, envLayerData, newsEvents, filters]);
+  }, [activeEnvLayer, envLayerData, newsEvents, demoMode, filters]);
 }

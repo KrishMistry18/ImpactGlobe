@@ -15,11 +15,11 @@ import type { SeaTempPoint } from '@/store/types'
 
 const BASE = 'https://marine-api.open-meteo.com/v1/marine'
 
-/** Coarse ocean grid — SST changes slowly and the result is heavily blurred. */
-const RESOLUTION = 8
+/** Coarse ocean grid — 15° fits cleanly inside Vercel Hobby 60s execution limit (~24s). */
+const RESOLUTION = 15
 const BATCH_SIZE = 100
-/** 100 calls / 12s ≈ 500 calls/min — under the 600 cap. */
-const BATCH_DELAY_MS = 12_000
+/** 100 calls / 8s across 4 batches. */
+const BATCH_DELAY_MS = 8_000
 
 export interface SeaTempFetchResult {
   points: SeaTempPoint[]

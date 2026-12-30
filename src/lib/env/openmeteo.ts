@@ -22,11 +22,11 @@ const BASE = "https://api.open-meteo.com/v1/forecast";
  * run a few times a day from a background refresh (never on the request path).
  */
 
-/** Default global sampling resolution in degrees. 8° = 45×24 ≈ 1,080 points. */
-const RESOLUTION = 8;
+/** Default global sampling resolution in degrees. 15° = 13×24 = 312 pts (fits Vercel 60s budget). */
+const RESOLUTION = 15;
 const BATCH_SIZE = 100;
-/** Delay between batches. 100 calls / 12s ≈ 500 calls/min — under the 600 cap. */
-const BATCH_DELAY_MS = 12_000;
+/** Delay between batches. 100 calls / 8s stays safe across 4 batches (~24s total). */
+const BATCH_DELAY_MS = 8_000;
 
 export interface WeatherFetchResult {
   wind: WindPoint[];

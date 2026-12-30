@@ -17,6 +17,8 @@ export async function getCachedForexPairs(): Promise<ForexPair[]> {
         sparklineData: Array.isArray(data.sparkline_data) ? data.sparkline_data : [],
         drivingEventId: data.driving_event_id || undefined,
         lastUpdated: data.last_updated,
+        provider: data.provider || 'Twelve Data',
+        providerTimestamp: data.provider_timestamp || undefined,
       }
     })
   } catch (error) {
@@ -54,6 +56,8 @@ export async function updateForexPairCache(
     changePercent24h: number
     sparklineData: number[]
     drivingEventId?: string
+    provider?: string
+    providerTimestamp?: string
   }
 ): Promise<void> {
   try {
@@ -64,6 +68,8 @@ export async function updateForexPairCache(
       change_percent_24h: data.changePercent24h,
       sparkline_data: data.sparklineData,
       driving_event_id: data.drivingEventId || null,
+      provider: data.provider || 'Twelve Data',
+      provider_timestamp: data.providerTimestamp || null,
       last_updated: new Date().toISOString(),
     }, { merge: true })
   } catch (error) {

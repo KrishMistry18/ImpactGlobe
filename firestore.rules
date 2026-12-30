@@ -1,0 +1,51 @@
+rules_version = '2';
+
+// ImpactGlobe Firestore Security Rules
+// All writes must go through verified server-side routes using the Firebase Admin SDK
+// (which bypasses client rules). Client reads are restricted to public display collections.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Public read-only live events (source-backed RSS & environmental feeds)
+    match /events/{eventId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Public read-only cached forex quotes
+    match /forex_cache/{pairId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Public read-only environmental layer cache (exclude internal operational metadata)
+    match /env_data_cache/{docId} {
+      allow read: if docId in [
+        'wind', 'temp_anomaly', 'aqi', 'sea_temp',
+        'earthquakes', 'wildfires', 'storms'
+      ];
+      allow write: if false;
+    }
+
+    // Internal operational collections — server Admin SDK only
+    match /system_locks/{docId} {
+      allow read, write: if false;
+    }
+    match /rate_limits/{docId} {
+      allow read, write: if false;
+    }
+    match /rss_sources/{docId} {
+      allow read, write: if false;
+    }
+    match /event_dedup_log/{docId} {
+      allow read, write: if false;
+    }
+    match /aqi_history/{docId} {
+      allow read, write: if false;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

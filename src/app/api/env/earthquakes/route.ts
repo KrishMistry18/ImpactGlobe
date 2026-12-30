@@ -83,10 +83,7 @@ export async function GET(request: Request) {
     }
 
     return NextResponse.json(
-      {
-        error: 'Failed to fetch earthquake data',
-        details: error instanceof Error ? error.message : 'Unknown error',
-      },
+      { error: 'Failed to fetch earthquake data' },
       { status: 500 }
     )
   }

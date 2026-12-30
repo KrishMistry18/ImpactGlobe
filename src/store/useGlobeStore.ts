@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   GlobeEvent,
   ForexPair,
+  ForexStatus,
   Filters,
   ImpactLevel,
   EventCategory,
@@ -10,6 +11,17 @@ import type {
   ScreenPosition,
   HoveredEnvPoint,
 } from "./types";
+
+export interface ForexMeta {
+  status: ForexStatus;
+  provider: string;
+  lastUpdated: string | null;
+  cacheAgeMinutes: number | null;
+  isStale: boolean;
+  refreshing: boolean;
+  rateLimited: boolean;
+  warning?: string;
+}
 
 // Re-export so existing imports from "@/store/useGlobeStore" keep working
 // (the globe renderer/wrapper import HoveredEnvPoint from here).
@@ -21,9 +33,11 @@ interface GlobeState {
   selectedEvent: GlobeEvent | null;
   hoveredEventId: string | null;
   tooltipPosition: ScreenPosition | null;
+  demoMode: boolean;
 
   // Forex
   forexPairs: ForexPair[];
+  forexMeta: ForexMeta;
 
   // Environmental layers
   activeEnvLayer: EnvLayerType;
@@ -39,9 +53,11 @@ interface GlobeState {
   addEvent: (event: GlobeEvent) => void;
   setSelectedEvent: (event: GlobeEvent | null) => void;
   setHoveredEvent: (id: string | null, position?: ScreenPosition) => void;
+  setDemoMode: (enabled: boolean) => void;
 
   // Actions — Forex
   setForexPairs: (pairs: ForexPair[]) => void;
+  setForexMeta: (meta: ForexMeta) => void;
 
   // Actions — Environmental layers
   setActiveEnvLayer: (layer: EnvLayerType) => void;
@@ -64,12 +80,24 @@ const defaultFilters: Filters = {
   searchQuery: "",
 };
 
+const defaultForexMeta: ForexMeta = {
+  status: "unavailable",
+  provider: "Twelve Data",
+  lastUpdated: null,
+  cacheAgeMinutes: null,
+  isStale: true,
+  refreshing: false,
+  rateLimited: false,
+};
+
 export const useGlobeStore = create<GlobeState>((set) => ({
   events: [],
   selectedEvent: null,
   hoveredEventId: null,
   tooltipPosition: null,
+  demoMode: false,
   forexPairs: [],
+  forexMeta: defaultForexMeta,
   activeEnvLayer: "none",
   envLayerData: null,
   hoveredEnvPoint: null,
@@ -84,8 +112,10 @@ export const useGlobeStore = create<GlobeState>((set) => ({
   setSelectedEvent: (event) => set({ selectedEvent: event }),
   setHoveredEvent: (id, position) =>
     set({ hoveredEventId: id, tooltipPosition: position ?? null }),
+  setDemoMode: (demoMode) => set({ demoMode, selectedEvent: null }),
 
   setForexPairs: (pairs) => set({ forexPairs: pairs }),
+  setForexMeta: (forexMeta) => set({ forexMeta }),
 
   setActiveEnvLayer: (layer) => set({ activeEnvLayer: layer }),
   setEnvLayerData: (data) => set({ envLayerData: data }),

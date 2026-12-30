@@ -3,13 +3,12 @@ import { after } from 'next/server'
 import { adminDb } from '@/lib/firebase/admin'
 import { fetchGlobalAQI } from '@/lib/env/openaq'
 import { interpolateToGrid, gridToJSON } from '@/lib/env/gridInterpolator'
+import { acquireLease, releaseLease } from '@/lib/security/locks'
 import type { EnvLayerData, AQIPoint } from '@/store/types'
 
 const KEY = 'aqi'
 const CACHE_MS = 21_600_000 // 6h
-
-/** Guard against launching two background refreshes at once. */
-let refreshing = false
+const LOCK_NAME = 'env_aqi_refresh'
 
 export const maxDuration = 60; // Max allowed on Vercel Hobby
 
@@ -24,29 +23,32 @@ export async function GET() {
     const points: AQIPoint[] = row?.data?.points ?? []
     const stale = !row?.expires_at || new Date(row.expires_at).getTime() <= now.getTime()
 
-    if (stale && !refreshing) {
-      refreshing = true
-      console.log('[AQI] Cache stale/missing → starting background refresh')
-      after(async () => {
-        try {
-          const { points: fresh, complete } = await fetchGlobalAQI()
-          if (!complete || fresh.length === 0) {
-            console.warn('[AQI] Background pass incomplete; not overwriting cache')
-            return
+    let refreshing = false
+    if (stale) {
+      const lease = await acquireLease(LOCK_NAME, 70_000)
+      if (lease.acquired) {
+        refreshing = true
+        console.log('[AQI] Cache stale/missing → starting leased background refresh')
+        after(async () => {
+          try {
+            const { points: fresh, complete } = await fetchGlobalAQI()
+            if (!complete || fresh.length === 0) {
+              console.warn('[AQI] Background pass incomplete; preserving cache')
+              return
+            }
+            await adminDb.collection('env_data_cache').doc(KEY).set({
+              layer_type: KEY,
+              data: { points: fresh },
+              fetched_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + CACHE_MS).toISOString(),
+            }, { merge: true })
+          } catch (err) {
+            console.error('[AQI] Background refresh error:', err instanceof Error ? err.message : 'unknown')
+          } finally {
+            await releaseLease(LOCK_NAME, lease.token)
           }
-          await adminDb.collection('env_data_cache').doc(KEY).set({
-            layer_type: KEY,
-            data: { points: fresh },
-            fetched_at: new Date().toISOString(),
-            expires_at: new Date(Date.now() + CACHE_MS).toISOString(),
-          }, { merge: true })
-          console.log(`[AQI] Background refresh cached: ${fresh.length} pts`)
-        } catch (err) {
-          console.error('[AQI] Background refresh error:', err)
-        } finally {
-          refreshing = false
-        }
-      })
+        })
+      }
     }
 
     const aqiGrid = points.length > 0

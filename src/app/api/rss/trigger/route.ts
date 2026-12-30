@@ -1,33 +1,32 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { runGroundedRssIngest } from '@/lib/news/ingest'
+import { isCronOrAdminAuthorized } from '@/lib/security/auth'
+
+export const maxDuration = 60
 
 /**
- * GET /api/rss/trigger
- * Manually trigger a news poll (no auth required — just fires the poll)
- * Used by the frontend to kick off a poll when the page loads with no events
+ * POST/GET /api/rss/trigger
+ * Authenticated manual trigger for source-grounded RSS ingestion.
+ * Security fix: no longer forwards ADMIN_SECRET from an unauthenticated route.
  */
-export async function GET(request: NextRequest) {
+async function handleTrigger(request: NextRequest) {
+  if (!isCronOrAdminAuthorized(request)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const isForced = request.nextUrl.searchParams.get('force') === '1'
+
   try {
-    const adminSecret = process.env.ADMIN_SECRET || ''
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
-
-    // Fire the poll in the background
-    const pollUrl = `${appUrl}/api/rss/poll`
-
-    // Non-blocking: don't await, just trigger
-    fetch(pollUrl, {
-      headers: { 'x-admin-secret': adminSecret },
-    }).catch((err) => {
-      console.error('[RSS Trigger] Failed to trigger poll:', err)
-    })
-
-    return NextResponse.json({
-      success: true,
-      message: 'News poll triggered. Events will appear within 1-2 minutes.',
+    const result = await runGroundedRssIngest({ force: isForced })
+    return NextResponse.json(result, {
+      status: result.success ? 200 : 503,
+      headers: { 'Cache-Control': 'no-store' },
     })
   } catch (error) {
-    return NextResponse.json(
-      { error: 'Failed to trigger poll' },
-      { status: 500 }
-    )
+    console.error('[RSS Trigger] Failed:', error instanceof Error ? error.message : 'unknown')
+    return NextResponse.json({ error: 'Failed to trigger ingestion' }, { status: 500 })
   }
 }
+
+export const GET = handleTrigger
+export const POST = handleTrigger

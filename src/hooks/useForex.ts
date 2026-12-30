@@ -2,28 +2,57 @@
 
 import useSWR from 'swr'
 import { useGlobeStore } from '@/store/useGlobeStore'
-import type { ForexPair } from '@/store/types'
+import type { ForexApiResponse } from '@/store/types'
 
-const fetcher = (url: string) =>
-  fetch(url, { cache: 'no-store' }).then((r) => r.json())
+const fetcher = async (url: string): Promise<ForexApiResponse> => {
+  const r = await fetch(url, { cache: 'no-store' })
+  if (!r.ok) {
+    throw new Error(`HTTP ${r.status}`)
+  }
+  return r.json()
+}
 
-/** Fetch forex pairs and sync to Zustand store — refreshes every 60 seconds */
+/** Fetch cached forex pairs with explicit freshness metadata — refreshes every 60 seconds */
 export function useForex() {
   const setForexPairs = useGlobeStore((s) => s.setForexPairs)
+  const setForexMeta = useGlobeStore((s) => s.setForexMeta)
 
-  const { data, error, isLoading, mutate } = useSWR<ForexPair[]>(
+  const { data, error, isLoading, mutate } = useSWR<ForexApiResponse>(
     '/api/forex/pairs',
     fetcher,
     {
-      refreshInterval: 60_000,       // re-fetch every 60 seconds
-      revalidateOnFocus: true,        // re-fetch when tab regains focus
+      refreshInterval: (current) => (current?.refreshing ? 15_000 : 60_000),
+      revalidateOnFocus: true,
       revalidateOnReconnect: true,
-      dedupingInterval: 30_000,       // allow re-fetch after 30s (not 2s default)
-      onSuccess: (pairs) => {
-        if (pairs?.length) setForexPairs(pairs)
+      dedupingInterval: 20_000,
+      onSuccess: (res) => {
+        setForexPairs(Array.isArray(res?.pairs) ? res.pairs : [])
+        setForexMeta({
+          status: res?.status ?? 'unavailable',
+          provider: res?.provider ?? 'Twelve Data',
+          lastUpdated: res?.lastUpdated ?? null,
+          cacheAgeMinutes: res?.cacheAgeMinutes ?? null,
+          isStale: Boolean(res?.isStale),
+          refreshing: Boolean(res?.refreshing),
+          rateLimited: Boolean(res?.rateLimited),
+          warning: res?.warning,
+        })
       },
-    }
+    },
   )
 
-  return { pairs: data ?? [], error, isLoading, refresh: mutate }
+  return {
+    pairs: Array.isArray(data?.pairs) ? data.pairs : [],
+    status: error ? 'unavailable' : data?.status ?? 'unavailable',
+    provider: data?.provider ?? 'Twelve Data',
+    lastUpdated: data?.lastUpdated ?? null,
+    cacheAgeMinutes: data?.cacheAgeMinutes ?? null,
+    isStale: Boolean(error || data?.isStale),
+    refreshing: Boolean(data?.refreshing),
+    rateLimited: Boolean(data?.rateLimited),
+    warning: error ? 'Unable to reach forex API.' : data?.warning,
+    error,
+    isLoading,
+    refresh: mutate,
+  }
 }

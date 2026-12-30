@@ -3,13 +3,13 @@ import { after } from 'next/server'
 import { adminDb } from '@/lib/firebase/admin'
 import { fetchGlobalWeather } from '@/lib/env/openmeteo'
 import { interpolateToGrid, gridToJSON } from '@/lib/env/gridInterpolator'
+import { acquireLease, releaseLease } from '@/lib/security/locks'
 import type { EnvLayerData, WindPoint, TempAnomalyPoint } from '@/store/types'
 
 const WIND_KEY = 'wind'
 const TEMP_KEY = 'temp_anomaly'
 const CACHE_MS = 21_600_000 // 6h
-
-let refreshing = false
+const LOCK_NAME = 'env_weather_refresh'
 
 export const maxDuration = 60; // Max allowed on Vercel Hobby
 
@@ -32,35 +32,37 @@ export async function GET() {
       !!r?.expires_at && new Date(r.expires_at).getTime() > now.getTime()
     const stale = !isFresh(windRow as any) || !isFresh(tempRow as any)
 
-    if (stale && !refreshing) {
-      refreshing = true
-      console.log('[Weather] Cache stale/missing → starting background refresh')
-      after(async () => {
-        try {
-          const { wind, temp, complete } = await fetchGlobalWeather()
-          if (!complete) {
-            console.warn('[Weather] Background pass incomplete; not overwriting cache')
-            return
-          }
-          const expires = new Date(Date.now() + CACHE_MS).toISOString()
-          const ts = new Date().toISOString()
-          
-          const batch = adminDb.batch()
-          if (wind.length > 0) {
-            batch.set(windDocRef, { layer_type: WIND_KEY, data: { points: wind }, fetched_at: ts, expires_at: expires }, { merge: true })
-          }
-          if (temp.length > 0) {
-            batch.set(tempDocRef, { layer_type: TEMP_KEY, data: { points: temp }, fetched_at: ts, expires_at: expires }, { merge: true })
-          }
-          await batch.commit()
+    let refreshing = false
+    if (stale) {
+      const lease = await acquireLease(LOCK_NAME, 70_000)
+      if (lease.acquired) {
+        refreshing = true
+        console.log('[Weather] Cache stale/missing → starting leased background refresh')
+        after(async () => {
+          try {
+            const { wind, temp, complete } = await fetchGlobalWeather()
+            if (!complete) {
+              console.warn('[Weather] Background pass incomplete; preserving cache')
+              return
+            }
+            const expires = new Date(Date.now() + CACHE_MS).toISOString()
+            const ts = new Date().toISOString()
 
-          console.log(`[Weather] Background refresh cached: ${wind.length} wind, ${temp.length} temp pts`)
-        } catch (err) {
-          console.error('[Weather] Background refresh error:', err)
-        } finally {
-          refreshing = false
-        }
-      })
+            const batch = adminDb.batch()
+            if (wind.length > 0) {
+              batch.set(windDocRef, { layer_type: WIND_KEY, data: { points: wind }, fetched_at: ts, expires_at: expires }, { merge: true })
+            }
+            if (temp.length > 0) {
+              batch.set(tempDocRef, { layer_type: TEMP_KEY, data: { points: temp }, fetched_at: ts, expires_at: expires }, { merge: true })
+            }
+            await batch.commit()
+          } catch (err) {
+            console.error('[Weather] Background refresh error:', err instanceof Error ? err.message : 'unknown')
+          } finally {
+            await releaseLease(LOCK_NAME, lease.token)
+          }
+        })
+      }
     }
 
     const windGrid = windPoints.length > 0

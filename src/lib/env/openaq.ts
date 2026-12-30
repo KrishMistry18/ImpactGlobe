@@ -17,10 +17,10 @@ import type { AQIPoint } from "@/store/types";
 
 const BASE = "https://air-quality-api.open-meteo.com/v1/air-quality";
 
-const RESOLUTION = 8;
+const RESOLUTION = 15;
 const BATCH_SIZE = 100;
-/** 100 calls / 12s ≈ 500 calls/min — under the 600 cap. */
-const BATCH_DELAY_MS = 12_000;
+/** 100 calls / 8s across 4 batches (~24s total, fits Vercel Hobby 60s limit). */
+const BATCH_DELAY_MS = 8_000;
 
 export interface AQIFetchResult {
   points: AQIPoint[];

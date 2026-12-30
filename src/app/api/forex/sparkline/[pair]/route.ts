@@ -1,56 +1,59 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getForexTimeSeries, extractSparklineData } from '@/lib/forex/twelvedata'
+import { getForexPairFromCache } from '@/lib/forex/cache'
+import { MAJOR_PAIRS } from '@/lib/forex/twelvedata'
+import { isDurableRateLimited } from '@/lib/security/locks'
 
 /**
  * GET /api/forex/sparkline/[pair]
- * Get sparkline data for a specific forex pair
- * Returns 24 hours of hourly data
+ * Returns cached 24h hourly sparkline data for a supported forex pair.
+ * Security fix: reads from Firestore cache instead of allowing anonymous
+ * pass-through calls to burn the Twelve Data free-tier quota.
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: Promise<{ pair: string }> }
+  { params }: { params: Promise<{ pair: string }> },
 ) {
+  const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
+  const limited = await isDurableRateLimited(`forex-spark-${ip}`, {
+    maxRequests: 60,
+    windowMs: 60_000,
+  })
+  if (limited) {
+    return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 })
+  }
+
   try {
     const { pair } = await params
+    const normalizedPair =
+      pair.length === 6 && /^[A-Za-z]{6}$/.test(pair)
+        ? `${pair.slice(0, 3)}/${pair.slice(3)}`.toUpperCase()
+        : pair.replace('-', '/').toUpperCase()
 
-    // Validate pair format (e.g., EUR-USD or EURUSD)
-    const normalizedPair = pair.replace('-', '/').toUpperCase()
-
-    if (!/^[A-Z]{3}\/[A-Z]{3}$/.test(normalizedPair)) {
+    if (!MAJOR_PAIRS.includes(normalizedPair)) {
       return NextResponse.json(
-        { error: 'Invalid pair format. Use format: EUR-USD or EURUSD' },
-        { status: 400 }
+        { error: 'Unsupported pair. Supported pairs: ' + MAJOR_PAIRS.join(', ') },
+        { status: 400 },
       )
     }
 
-    // Fetch time series data
-    const timeSeries = await getForexTimeSeries(normalizedPair, '1h', 24)
-
-    // Extract sparkline data (close prices)
-    const sparklineData = extractSparklineData(timeSeries.values)
+    const cached = await getForexPairFromCache(normalizedPair)
+    if (!cached) {
+      return NextResponse.json({ error: 'Sparkline not available' }, { status: 404 })
+    }
 
     return NextResponse.json(
       {
         pair: normalizedPair,
         interval: '1h',
-        dataPoints: sparklineData.length,
-        data: sparklineData,
-        meta: timeSeries.meta,
+        dataPoints: cached.sparklineData.length,
+        data: cached.sparklineData,
+        lastUpdated: cached.lastUpdated,
+        provider: cached.provider || 'Twelve Data',
       },
-      {
-        headers: {
-          'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
-        },
-      }
+      { headers: { 'Cache-Control': 'no-store' } },
     )
   } catch (error) {
-    console.error('Sparkline API error:', error)
-    return NextResponse.json(
-      {
-        error: 'Failed to fetch sparkline data',
-        details: error instanceof Error ? error.message : 'Unknown error',
-      },
-      { status: 500 }
-    )
+    console.error('[Sparkline] Error:', error instanceof Error ? error.message : 'unknown')
+    return NextResponse.json({ error: 'Failed to load sparkline data' }, { status: 500 })
   }
 }

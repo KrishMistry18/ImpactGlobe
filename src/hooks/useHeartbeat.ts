@@ -3,28 +3,23 @@
 import { useEffect } from "react";
 
 /**
- * Dev-only cron simulator. Vercel crons don't run locally, so in development
- * we ping the heartbeat endpoint once on mount and then every minute. The
- * heartbeat route decides which jobs are actually due.
+ * Previously pinged /api/cron/heartbeat every minute in dev.
+ * Now a no-op because privileged cron endpoints require CRON_SECRET/ADMIN_SECRET
+ * (fail-closed) and must not be called unauthenticated from the browser.
  */
 export function useHeartbeat() {
-  useEffect(() => {
-    if (process.env.NODE_ENV !== "development") return;
-    const fire = () => fetch("/api/cron/heartbeat").catch(() => {});
-    fire();
-    const id = setInterval(fire, 60_000);
-    return () => clearInterval(id);
-  }, []);
+  // Intentionally no browser-triggered privileged cron calls.
 }
 
 /**
- * On first load with no events in the store, kick off Gemini event generation
- * once. Subsequent refreshes are handled by the heartbeat.
+ * On initial mount, trigger the source-grounded RSS ingestion check once if no
+ * live events are present. The server route enforces durable rate limiting,
+ * a 30-minute cooldown, and a Firestore single-flight lease.
  */
 export function useInitialEventSeed(hasEvents: boolean) {
   useEffect(() => {
-    if (!hasEvents) fetch("/api/news/gemini").catch(() => {});
-    // run once on mount
-     
+    if (!hasEvents) {
+      fetch("/api/news/gemini").catch(() => {});
+    }
   }, []);
 }

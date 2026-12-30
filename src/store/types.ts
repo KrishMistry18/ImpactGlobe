@@ -25,9 +25,19 @@ export interface ForexImpact {
   pair: string;
   direction: 1 | -1;
   magnitude: "Large" | "Medium" | "Small";
-  movePercent: string;
+  /** Deprecated: omitted for AI-generated analysis so fabricated percentages are never shown. */
+  movePercent?: string;
   reasoning: string;
+  analysisType?: "qualitative-unverified" | "observed" | "demo";
 }
+
+export type EventProvenance =
+  | "source-rss"
+  | "source-ai"
+  | "source-env"
+  | "legacy-ai"
+  | "demo"
+  | "manual";
 
 export interface GlobeEvent {
   id: string;
@@ -35,6 +45,7 @@ export interface GlobeEvent {
   country: string;
   lat: number;
   lon: number;
+  coordPrecision?: "country" | "ai-approx" | "exact";
   impactLevel: ImpactLevel;
   category: EventCategory;
   summary: string;
@@ -43,10 +54,27 @@ export interface GlobeEvent {
   confidenceScore: number;
   isMarketMoving: boolean;
   publishedAt: string;
+  ingestedAt?: string;
   expiresAt: string;
   sourceUrl?: string;
-  createdBy: "ai-auto" | "ai-confirmed" | "manual" | "seed-fallback";
+  publisher?: string;
+  provenance?: EventProvenance;
+  createdBy:
+    | "rss-ai"
+    | "rss-direct"
+    | "ai-auto"
+    | "ai-confirmed"
+    | "manual"
+    | "seed-fallback";
 }
+
+export type ForexStatus =
+  | "live"
+  | "delayed"
+  | "stale"
+  | "expired"
+  | "rate_limited"
+  | "unavailable";
 
 export interface ForexPair {
   pair: string;
@@ -57,6 +85,22 @@ export interface ForexPair {
   drivingEventId?: string;
   drivingEventHeadline?: string;
   lastUpdated: string;
+  provider?: string;
+  providerTimestamp?: string;
+  freshness?: ForexStatus;
+  cacheAgeMinutes?: number | null;
+}
+
+export interface ForexApiResponse {
+  pairs: ForexPair[];
+  status: ForexStatus;
+  provider: string;
+  lastUpdated: string | null;
+  cacheAgeMinutes: number | null;
+  isStale: boolean;
+  refreshing: boolean;
+  rateLimited: boolean;
+  warning?: string;
 }
 
 // Environmental data types

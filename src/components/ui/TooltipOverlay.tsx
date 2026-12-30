@@ -190,12 +190,12 @@ export function TooltipOverlay() {
         </div>
 
         {/* Metadata */}
-        <div className="mb-3 flex items-center gap-2">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
           <CategoryBadge category={event.category} size="sm" />
           <span className="text-xs text-text-muted">
-            {formatDistanceToNow(new Date(event.publishedAt), {
-              addSuffix: true,
-            })}
+            {event.publishedAt && Number.isFinite(Date.parse(event.publishedAt))
+              ? formatDistanceToNow(new Date(event.publishedAt), { addSuffix: true })
+              : "Demo scenario"}
           </span>
         </div>
 
